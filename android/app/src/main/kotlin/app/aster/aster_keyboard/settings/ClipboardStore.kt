@@ -17,9 +17,17 @@ class ClipboardStore(context: Context) {
         }
     }.getOrDefault(emptyList()))
     fun entries(): List<ClipboardEntry> = history.entries().also { persist(it) }
-    fun record(text: String) { history.record(text); persist(history.entries()) }
+    /** When the last saved clip was copied. Never its text, so deleted clips stay deleted. */
+    val lastCopied: Long get() = preferences.getLong("lastCopied", 0L)
+    fun record(text: String, copied: Long = 0L) {
+        history.record(text); persist(history.entries())
+        preferences.edit().putLong("lastCopied", copied).apply()
+    }
     fun togglePin(text: String) { history.togglePin(text); persist(history.entries()) }
     fun remove(text: String) { history.remove(text); persist(history.entries()) }
+    /** Keeps [lastCopied], so a cleared clip still on Android's clipboard is not saved again. */
+    fun removeAll() { history.clear(); persist(emptyList()) }
+    /** Turning history off also forgets which clip was saved last. */
     fun clear() { history.clear(); preferences.edit().clear().apply() }
     private fun persist(entries: List<ClipboardEntry>) {
         val data = JSONArray()

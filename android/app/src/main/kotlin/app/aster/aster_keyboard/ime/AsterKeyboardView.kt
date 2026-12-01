@@ -24,6 +24,7 @@ import app.aster.aster_keyboard.settings.KeyboardSettings
 import java.io.File
 
 /** Native IME: settings, photos, suggestions and emoji never start Flutter. */
+@SuppressLint("ViewConstructor") // Created by the input method service, never inflated from XML.
 class AsterKeyboardView(context: Context, private val listener: Listener) : LinearLayout(context) {
     interface Listener {
         fun onText(text: String)
@@ -60,8 +61,9 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
     private var searchLabel: TextView? = null
     private var searchResults: LinearLayout? = null
     private var searchScroller: HorizontalScrollView? = null
-    private var searchShift = ShiftMode.OFF
+    // Search has its own Shift. The editor's latest state stays in shiftMode.
     private val searchShiftState = ShiftState()
+    private val displayedShift get() = if (emojiSearch != null) searchShiftState.mode else shiftMode
     private var recent = emptyList<String>()
     private var clips = emptyList<ClipboardEntry>()
     private var historyEnabled = false
@@ -71,6 +73,8 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val photoBounds = RectF()
     private var dark = false
+    /** Wallpapers are dimmed with black, so they use light icons like the dark theme. */
+    val darkNavigationIcons get() = !dark && photo == null
     private var ink = 0; private var surface = 0; private var modifier = 0; private var accent = 0; private var keyColor = 0
     private val landscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
@@ -124,8 +128,9 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
             canvas.drawColor(Color.argb((settings.wallpaperDim * 255).toInt(), 0, 0, 0))
         }
     }
-    fun updateShift(mode: ShiftMode) {
-        shiftMode = mode
+    fun updateShift(mode: ShiftMode) { shiftMode = mode; drawShift() }
+    private fun drawShift() {
+        val mode = displayedShift
         if (drawnShift == mode) return
         drawnShift = mode
         letters.forEach { (view, value) ->
@@ -184,7 +189,7 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         if (emojiSearch != null) {
             emojiSearchPanel()
             if (page == 0) alphabet() else symbols()
-            updateShift(shiftMode)
+            drawShift()
             return
         }
         if (page == 3) { emojiPanel(); return }
@@ -211,8 +216,9 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
             if (topBar != null) suggestions!!.addView(makeKey(Key("Keyboards", command = "keyboardPicker"), toolbar = true), LayoutParams(dp(48), -1))
         }
         if (profile.kind in listOf(EditorKind.NUMBER, EditorKind.PHONE)) numberPad()
+        else if (profile.kind == EditorKind.DATETIME) dateTimePad()
         else if (page == 0) alphabet() else symbols()
-        updateShift(shiftMode)
+        drawShift()
     }
     private fun toolbar(): LinearLayout {
         val row = LinearLayout(context).apply {
@@ -300,6 +306,13 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         row(listOf(if (settings.showToolbar) Key("🌐", command = "switch") else Key("⋯", command = "tools"), Key("0", alternates = if (phone) listOf("+") else emptyList()),
             Key(if (phone) "*" else ".", alternates = if (!phone) listOf(",") else emptyList()), Key(profile.actionLabel, command = "enter")))
     }
+    private fun dateTimePad() {
+        row(listOf(Key("1"), Key("2"), Key("3"), Key("⌫", command = "delete")))
+        row(listOf(Key("4"), Key("5"), Key("6"), Key(":")))
+        row(listOf(Key("7"), Key("8"), Key("9"), Key("-")))
+        row(listOf(if (settings.showToolbar) Key("🌐", command = "switch") else Key("⋯", command = "tools"),
+            Key("/", alternates = listOf(".", ",")), Key("0"), Key("space", " "), Key(profile.actionLabel, command = "enter")))
+    }
     private fun emojiPanel() {
         val categories = listOf("Recent") + EmojiCatalog.categories.keys
         val tabs = LinearLayout(context)
@@ -342,12 +355,9 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
     }
     private fun openEmojiSearch() {
         searchShiftState.reset()
-        searchShift = shiftMode; emojiSearch = EmojiSearchSession(); shiftMode = ShiftMode.OFF; page = 0; render()
+        emojiSearch = EmojiSearchSession(); page = 0; render()
     }
-    private fun closeEmojiSearch() {
-        if (emojiSearch != null) shiftMode = searchShift
-        emojiSearch = null
-    }
+    private fun closeEmojiSearch() { emojiSearch = null }
     private fun emojiSearchPanel() {
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(panelButton("Back") { closeEmojiSearch(); page = 3; render() }.apply {
@@ -393,8 +403,8 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         val search = emojiSearch
         if (search == null) listener.onText(value)
         else {
-            search.append(if (shiftMode == ShiftMode.OFF) value else value.uppercase(java.util.Locale.ROOT))
-            searchShiftState.consume(); updateShift(searchShiftState.mode)
+            search.append(if (displayedShift == ShiftMode.OFF) value else value.uppercase(java.util.Locale.ROOT))
+            searchShiftState.consume(); drawShift()
             refreshEmojiSearch()
         }
     }
@@ -405,7 +415,7 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
             "delete" -> { search.backspace(); refreshEmojiSearch() }
             "shift" -> {
                 if (longPress) searchShiftState.lock() else searchShiftState.tap(SystemClock.uptimeMillis())
-                updateShift(searchShiftState.mode)
+                drawShift()
             }
             "enter" -> { closeEmojiSearch(); page = 3; render() }
             "switch" -> Unit
@@ -520,7 +530,7 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         popup?.dismiss()
         val line = LinearLayout(context).apply { setPadding(dp(4), dp(4), dp(4), dp(4)); setBackgroundColor(modifier) }
         values.forEach { value -> line.addView(TextView(context).apply {
-            text = if (!emoji && shiftMode != ShiftMode.OFF) value.uppercase() else value
+            text = if (!emoji && displayedShift != ShiftMode.OFF) value.uppercase() else value
             gravity = Gravity.CENTER; textSize = if (emoji) 25f else 22f; setTextColor(ink)
             contentDescription = if (emoji) EmojiCatalog.description(value) else value
             setOnClickListener { feedback(this); if (emoji) listener.onEmoji(value) else sendText(value); popup?.dismiss() }
@@ -572,6 +582,11 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
             view.contentDescription = "${key.label} unavailable in private fields"
             return view
         }
+        // Moving safely needs a short read, which private fields never allow.
+        if (profile.sensitive && command in listOf("left", "right", "up", "down")) {
+            view.alpha = .4f
+            view.contentDescription = "Hold to select $command; moving is unavailable in private fields"
+        }
         if (command == "shift") shiftKey = view
         if (command == null && key.value.length == 1 && key.value[0].isLetter()) letters.add(view to key.value)
         view.setOnClickListener {
@@ -594,13 +609,16 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
                 true
             }
         }
-        if (key.value == " " && emojiSearch == null) {
+        // Private fields still recognize the drag, although it moves nothing.
+        // Otherwise a slow drag would become a hold and switch the language.
+        val dragsCursor = key.value == " " && emojiSearch == null
+        if (dragsCursor && !profile.sensitive) {
             if (Build.VERSION.SDK_INT >= 26) view.tooltipText = "Swipe Space to move the cursor; hold to switch language"
         }
         view.setOnTouchListener(KeyTouchHandler(view, handler, touches, settings.longPressDelay.toLong(),
             rollAllowed = command == null || command in listOf("shift", "delete"),
             repeatDelete = if (command == "delete") ({ sendCommand("delete") }) else null,
-            cursorMove = if (key.value == " " && emojiSearch == null) ({ steps -> listener.onCursorMove(steps) }) else null,
+            cursorMove = if (dragsCursor) ({ steps -> listener.onCursorMove(steps) }) else null,
             holdFeedback = { feedback(view) }))
         return view
     }

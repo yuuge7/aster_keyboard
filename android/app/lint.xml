@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Flutter regenerates this ignored, machine-local file with unescaped Windows paths. -->
+    <issue id="PropertyEscape">
+        <ignore path="../local.properties" />
+        <ignore regexp="local\.properties" />
+    </issue>
+    <!-- Style-only suggestions that would add a core-ktx dependency. -->
+    <issue id="UseKtx" severity="ignore" />
+</lint>

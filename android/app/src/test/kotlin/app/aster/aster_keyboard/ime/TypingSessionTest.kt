@@ -137,4 +137,45 @@ class TypingSessionTest {
         session.accept("hello"); type(session, ",world", punctuation = false)
         assertEquals("hello,world", editor.text)
     }
+    @Test fun wordFragmentsAreNeverCorrected() {
+        val correct = { word: String -> if (word == "teh") "the" else null }
+        for (before in listOf("inter", "20", "adn_", "@", "#", "x/", "don'")) {
+            val editor = Editor().apply { text = before }; val session = TypingSession(editor)
+            type(session, "teh ", correction = correct)
+            assertEquals("${before}teh ", editor.text)
+            type(session, "teh ", correction = correct)
+            assertEquals("The next whole word is still corrected", "${before}teh the ", editor.text)
+        }
+        for (before in listOf("", "hello ", "(", "\"", "'", "\n")) {
+            val editor = Editor().apply { text = before }; val session = TypingSession(editor)
+            type(session, "teh ", correction = correct)
+            assertEquals("${before}the ", editor.text)
+        }
+    }
+    @Test fun editingAFragmentDoesNotEnableCorrection() {
+        val editor = Editor().apply { text = "inter" }; val session = TypingSession(editor)
+        type(session, "tehx"); assertTrue(session.backspace())
+        assertFalse(session.correctionAllowed)
+        type(session, " ", correction = { "the" })
+        assertEquals("interteh ", editor.text)
+    }
+    @Test fun wordsLongerThanTheCompositionLimitStayFragments() {
+        val editor = Editor(); val session = TypingSession(editor); val word = "a".repeat(40) + "teh"
+        type(session, "$word ", correction = { if (it == "teh") "the" else null })
+        assertEquals("$word ", editor.text)
+    }
+    @Test fun onlySpacesAndSentencePunctuationTriggerCorrection() {
+        for (text in listOf(" ", ".", ",", "!", "?", ":", ";", ")", "\"", "”", "…", "—")) assertTrue(text, TypingSession.correctsAt(text))
+        for (text in listOf("2", "_", "@", "/", "#", "-", "\\", "=", "(", "+", "€", "SS")) assertFalse(text, TypingSession.correctsAt(text))
+    }
+    @Test fun automaticSpacesDoNotBreakAddressesEmoticonsOrQuotes() {
+        for ((input, expected) in listOf(
+            "http://x" to "http://x", ":d" to ":d", "hello :d" to "hello :d", ";d" to ";d", "note:this" to "note: this",
+            "\"hello!\" " to "\"hello!\" ", "'hello!' " to "'hello!' ", "don't go! 'ok" to "don't go! 'ok",
+            "he said,\"hi" to "he said, \"hi", "„bună!” " to "„bună!” ", "a!=b" to "a!=b", "hello,world" to "hello, world",
+        )) {
+            val editor = Editor(); type(TypingSession(editor), input)
+            assertEquals(expected, editor.text)
+        }
+    }
 }

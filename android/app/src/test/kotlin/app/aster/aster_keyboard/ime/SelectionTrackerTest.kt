@@ -49,4 +49,15 @@ class SelectionTrackerTest {
         tracker.finishComposition(); tracker.commit(1)
         assertTrue(tracker.update(3, 3, -1, -1))
     }
+    @Test fun caretSurvivesUnknownKeyEventsAndFollowsPredictions() {
+        val tracker = SelectionTracker().apply { reset(4, 4) }
+        assertEquals(4 to 4, tracker.position())
+        tracker.compose(3); assertEquals(7 to 7, tracker.position())
+        tracker.update(7, 7, 4, 7)
+        tracker.keyEvent(); assertEquals("No callback means the key moved nothing", 7 to 7, tracker.position())
+        tracker.update(2, 5, -1, -1); assertEquals(2 to 5, tracker.position())
+        tracker.select(3, 3); assertEquals(3 to 3, tracker.position())
+        assertTrue(tracker.update(3, 3, -1, -1))
+        tracker.reset(); assertNull(tracker.position())
+    }
 }

@@ -111,4 +111,11 @@ class WordLexiconTest {
         assertNull(en.correction("you're"))
         assertTrue(en.contains("we're"))
     }
+    @Test fun possessivesAndClosingQuotesSurviveCorrection() {
+        for (word in listOf("world's", "world’s", "World's", "WORLD'S", "hello'", "hello’", "cat's'")) assertNull(word, english.correction(word))
+        assertEquals("world's", english.correction("wrold's"))
+        assertEquals("World’s", english.correction("Wrold’s"))
+        assertEquals("the'", english.correction("teh'"))
+        assertNull("A protected name keeps its possessive", english.correction("wrold's", protected = setOf("wrold")))
+    }
 }

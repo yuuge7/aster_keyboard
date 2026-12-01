@@ -35,4 +35,31 @@ class InputDispatchQueueTest {
         queue.resume(second) { output.add(3) }
         assertEquals(listOf(1, 2, 3, 4, 5), output)
     }
+    @Test fun flushKeepsEveryPendingKeyInOrderAndIgnoresTheLateCorrection() {
+        val queue = InputDispatchQueue(); val output = mutableListOf<String>(); var token = 0L
+        queue.submit { token = queue.pause { output.add("uncorrected.") } }
+        queue.submit { assertTrue(queue.flushing); output.add("h") }
+        queue.submit { output.add("i") }
+        assertTrue(queue.paused)
+        queue.flush()
+        assertEquals(listOf("uncorrected.", "h", "i"), output)
+        assertFalse(queue.paused); assertFalse(queue.flushing)
+        queue.resume(token) { fail("A late correction must not follow a flush") }
+        queue.submit { output.add("next") }
+        assertEquals(listOf("uncorrected.", "h", "i", "next"), output)
+    }
+    @Test fun settingsChangesInsideTheQueueKeepLaterKeys() {
+        val queue = InputDispatchQueue(); val output = mutableListOf<String>(); var token = 0L
+        queue.submit { token = queue.pause { fail("The correction arrived first") } }
+        queue.submit { output.add("switch"); queue.flush() }
+        queue.submit { output.add("h") }; queue.submit { output.add("i") }
+        queue.resume(token) { output.add("space") }
+        assertEquals(listOf("space", "switch", "h", "i"), output)
+    }
+    @Test fun clearDropsTheHeldBoundary() {
+        val queue = InputDispatchQueue()
+        queue.submit { queue.pause { fail("Cleared input must not run") } }
+        queue.clear(); queue.flush()
+        assertFalse(queue.paused)
+    }
 }

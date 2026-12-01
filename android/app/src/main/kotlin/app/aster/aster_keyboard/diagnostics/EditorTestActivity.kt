@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import app.aster.aster_keyboard.R
 import app.aster.aster_keyboard.settings.SettingsStore
 
 /** Real Android editors for verifying InputConnection behavior independently of Flutter. */
@@ -31,8 +32,8 @@ class EditorTestActivity : Activity() {
             }
             insets
         }
-        column.addView(TextView(this).apply { text = "Aster · Native editor tests"; textSize = 24f })
-        column.addView(TextView(this).apply { text = "Test content is temporary. Use Android Back to return." })
+        column.addView(TextView(this).apply { setText(R.string.editor_tests_title); textSize = 24f })
+        column.addView(TextView(this).apply { setText(R.string.editor_tests_summary) })
         val fields = listOf(
             Triple("Message · multiline", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, EditorInfo.IME_ACTION_NONE),
             Triple("Search", InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH),
@@ -41,7 +42,8 @@ class EditorTestActivity : Activity() {
             Triple("Password · Done", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, EditorInfo.IME_ACTION_DONE),
             Triple("Signed decimal", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED, EditorInfo.IME_ACTION_DONE),
             Triple("PIN", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD, EditorInfo.IME_ACTION_DONE),
-            Triple("Phone", InputType.TYPE_CLASS_PHONE, EditorInfo.IME_ACTION_DONE)
+            Triple("Phone", InputType.TYPE_CLASS_PHONE, EditorInfo.IME_ACTION_DONE),
+            Triple("Date and time", InputType.TYPE_CLASS_DATETIME, EditorInfo.IME_ACTION_DONE)
         )
         fields.forEachIndexed { index, (label, type, action) ->
             column.addView(EditText(this).apply {

@@ -103,4 +103,17 @@ class MultilingualSuggestionsTest {
         assertEquals("mulțumesc", suggestions.correction("multumesc", "ro"))
         assertNull(suggestions.correction("corporatistă", "ro"))
     }
+    @Test fun bundledDictionariesKeepPossessivesInBothLanguages() {
+        val dictionaries = listOf("ro", "en").associateWith { language ->
+            val files = listOf(language) + if (language == "en") listOf("en_supplement") else emptyList()
+            WordLexicon(files.flatMap { file -> File("src/main/assets/dictionaries/$file.txt").readLines().mapNotNull { line ->
+                line.substringAfterLast(' ').toIntOrNull()?.let { line.substringBeforeLast(' ') to it }
+            } }, language)
+        }
+        val suggestions = MultilingualSuggestions { dictionaries[it] }
+        for (language in listOf("en", "ro")) for (word in listOf("today's", "people's", "friend's", "company's", "god's", "today’s", "hello'", "world'", "it's", "don't")) {
+            assertNull("$word must survive $language typing", suggestions.correction(word, language))
+        }
+        assertEquals("world's", suggestions.correction("wrold's", "en"))
+    }
 }

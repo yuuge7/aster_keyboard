@@ -566,6 +566,116 @@ class KeyboardFeatureTest {
         click("Turn history off")
         assertTrue(app.aster.aster_keyboard.settings.ClipboardStore(context).entries().isEmpty())
     }
+    private fun symbol(value: String) {
+        click("Numbers and symbols"); click(if (node(value) != null) value else "$value, hold for alternatives"); click("Letters")
+    }
+    private fun setField(value: String, cursor: Int = value.length) {
+        instrumentation.runOnMainSync {
+            field.setText(value); field.setSelection(cursor)
+            activity.getSystemService(InputMethodManager::class.java).restartInput(field)
+        }
+        automation.waitForIdle(300, 3000)
+    }
+    @Test fun possessivesQuotesFragmentsAndIdentifiersStayAsTyped() {
+        type("today"); symbol("'"); type("s"); click("Space, hold to switch language")
+        await("Possessives must stay; received ${text()}") { text() == "today's " }
+        setField("inter"); type("teh"); click("Space, hold to switch language")
+        await { text() == "interteh " }
+        setField(""); type("teh"); symbol("2")
+        await { text() == "teh2" }
+        setField(""); type("teh"); click("Space, hold to switch language")
+        await { text() == "the " }
+    }
+    @Test fun undoDoesNotApplyAfterTheCursorMoves() {
+        setField("the cat ")
+        type("teh"); click("Space, hold to switch language"); await { text() == "the cat the " }
+        instrumentation.runOnMainSync { field.setSelection(4) }
+        automation.waitForIdle(500, 3000)
+        click("Delete, hold to repeat")
+        await { text() != "the cat the " }
+        assertEquals("thecat the ", text())
+    }
+    @Test fun cursorToolsNeverMoveFocusToAnotherField() {
+        val search = activity.findViewById<EditText>(1001)
+        instrumentation.runOnMainSync {
+            search.setText("hi"); search.requestFocus(); search.setSelection(2)
+            activity.getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
+        }
+        await { node("Search") != null }
+        automation.waitForIdle(500, 3000)
+        click("Keyboard tools")
+        listOf("Move cursor right, hold to select", "Move cursor down, hold to select", "Move cursor up, hold to select").forEach {
+            node("Keyboard tools list")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            click(it); automation.waitForIdle(300, 3000)
+            var focused = false; instrumentation.runOnMainSync { focused = search.hasFocus() }
+            assertTrue("$it must keep focus in its field", focused)
+        }
+        click("Letters"); type("z")
+        await { var value = ""; instrumentation.runOnMainSync { value = search.text.toString() }; value == "hiz" }
+    }
+    @Test fun slowSpaceDragInAPrivateFieldNeverMovesTypesOrSwitchesLanguage() {
+        val password = activity.findViewById<EditText>(1004)
+        instrumentation.runOnMainSync {
+            password.setText("abc"); password.requestFocus(); password.setSelection(3)
+            activity.getSystemService(InputMethodManager::class.java).showSoftInput(password, 0)
+        }
+        await { node("Clipboard unavailable in private fields") != null }
+        automation.waitForIdle(300, 3000)
+        val space = bounds("Space, hold to switch language")
+        val down = android.os.SystemClock.uptimeMillis()
+        val x = space.exactCenterX(); val y = space.exactCenterY()
+        val step = 12 * context.resources.displayMetrics.density
+        motion(android.view.MotionEvent.ACTION_DOWN, down, listOf(0 to (x to y)))
+        try {
+            motion(android.view.MotionEvent.ACTION_MOVE, down, listOf(0 to (x - step * 2.2f to y)))
+            android.os.SystemClock.sleep(store.read().longPressDelay + 400L)
+        } finally { motion(android.view.MotionEvent.ACTION_UP, down, listOf(0 to (x - step * 2.2f to y))) }
+        instrumentation.waitForIdleSync()
+        assertEquals("en", store.read().language)
+        type("z")
+        await { var value = ""; instrumentation.runOnMainSync { value = password.text.toString() }; value == "abcz" }
+    }
+    @Test fun dateAndTimePadTypesColonsDashesSlashesAndSpaces() {
+        val time = activity.findViewById<EditText>(1008)
+        instrumentation.runOnMainSync {
+            time.requestFocus(); activity.getSystemService(InputMethodManager::class.java).showSoftInput(time, 0)
+        }
+        await { node(":") != null && node("-") != null }
+        screenshot("date-time")
+        listOf("1", "2", "-", "0", "1", "Space, hold to switch language", "1", "2", ":", "3", "0").forEach(::click)
+        await { var value = ""; instrumentation.runOnMainSync { value = time.text.toString() }; value == "12-01 12:30" }
+        click("/, hold for alternatives")
+        await { var value = ""; instrumentation.runOnMainSync { value = time.text.toString() }; value.endsWith("/") }
+    }
+    @Test fun shiftAfterEmojiSearchMatchesWhatIsTyped() {
+        store.update(mapOf("autoCapitalization" to true))
+        setField(""); await { node("Shift on") != null }
+        click("Emoji"); click("Search emoji"); await { node("Shift, double tap for caps lock") != null || node("Shift") != null }
+        click(EmojiCatalog.description("😀")); await { text() == "😀" }
+        click("Finish emoji search"); click("Letters")
+        await { node("Shift") != null }
+        assertEquals("q", node("q, hold for alternatives")!!.text.toString())
+        type("q"); await { text() == "😀q" }
+    }
+    @Test fun clearedClipsStayDeletedAfterTheKeyboardRestarts() {
+        store.update(mapOf("clipboardHistoryEnabled" to true))
+        instrumentation.waitForIdleSync()
+        copyClip("restart clip"); click("Clipboard")
+        await { node("Paste clip: restart clip") != null }
+        click("Clear all")
+        await { app.aster.aster_keyboard.settings.ClipboardStore(context).entries().isEmpty() }
+        val other = shell("ime list -s").lines().first { it.isNotBlank() && "aster" !in it }
+        shell("ime set $other"); await { node("Keyboard tools") == null }
+        shell("ime set app.aster.aster_keyboard/.ime.KeyboardInputMethodService")
+        setField("")
+        instrumentation.runOnMainSync { activity.getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
+        await { node("Clipboard") != null }
+        click("Clipboard"); await { node("Turn history off") != null }
+        assertNull(node("Paste clip: restart clip"))
+        assertTrue(app.aster.aster_keyboard.settings.ClipboardStore(context).entries().isEmpty())
+        copyClip("restart clip")
+        await { node("Paste clip: restart clip") != null }
+    }
     @Test fun privateEditorsCannotExposeOrCollectClipboardContents() {
         store.update(mapOf("clipboardHistoryEnabled" to true))
         instrumentation.runOnMainSync {

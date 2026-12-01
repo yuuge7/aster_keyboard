@@ -102,6 +102,12 @@ class WordLexicon(entries: List<Pair<String, Int>>, private val language: String
         commonCorrection(language, input, restoreDiacritics)?.takeIf { normalize(it) in words }
     fun correction(input: String, restoreDiacritics: Boolean = true, protected: Set<String> = emptySet()): String? {
         val word = normalize(input)
+        // Correct only the word before a possessive or closing quote, and keep
+        // that ending exactly as typed. Listed contractions stay whole words.
+        val base = withoutQuoteEnding(input)
+        if (base != input && word !in words) {
+            return correction(base, restoreDiacritics, protected)?.plus(input.substring(base.length))
+        }
         if (word.length !in 2..32 || input.any { !it.isLetter() && it !in "'’" } || protected.any { normalize(it) == word }) return null
         if (input.drop(1).any { it.isUpperCase() } && input != input.uppercase(Locale.ROOT)) return null
         immediateCorrection(input, restoreDiacritics)?.let { return it }
@@ -139,6 +145,15 @@ class WordLexicon(entries: List<Pair<String, Int>>, private val language: String
         internal fun commonDiacriticAlternative(input: String): Boolean {
             val restored = commonCorrection("ro", input) ?: return false
             return fold(normalize(restored)) == fold(normalize(input))
+        }
+        /** Removes one trailing possessive ('s) or closing single quote, if present. */
+        fun withoutQuoteEnding(word: String): String {
+            val ending = when {
+                word.length > 2 && word[word.length - 2] in "'’" && word.last() in "sS" -> 2
+                word.length > 1 && word.last() in "'’" -> 1
+                else -> 0
+            }
+            return word.dropLast(ending)
         }
         private fun middle(word: String): String {
             val start = (word.length - 2) / 2

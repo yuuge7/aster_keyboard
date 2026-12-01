@@ -19,6 +19,11 @@ class MultilingualSuggestions(private val dictionary: (String) -> WordLexicon?) 
     fun correction(input: String, language: String, restoreDiacritics: Boolean = true): String? {
         if (protectsEnglish(input, language, restoreDiacritics)) return null
         immediateCorrection(input, language, restoreDiacritics)?.let { return it }
+        // Choose the language from the word itself, not its possessive or quote.
+        val base = WordLexicon.withoutQuoteEnding(input)
+        if (base != input && languages(language).none { dictionary(it)?.contains(input) == true }) {
+            return correction(base, language, restoreDiacritics)?.plus(input.substring(base.length))
+        }
         val primary = dictionary(language)
         val first = primary?.correction(input, restoreDiacritics)
         if (language != "ro" || primary?.contains(input) == true) return first

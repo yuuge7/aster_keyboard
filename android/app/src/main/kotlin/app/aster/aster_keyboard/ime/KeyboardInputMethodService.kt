@@ -5,11 +5,13 @@ import android.content.ClipboardManager
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
@@ -31,10 +33,12 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     private lateinit var store: SettingsStore
     private lateinit var clipboardStore: ClipboardStore
     private lateinit var clipboard: ClipboardManager
-    private var lastClipboardText: String? = null
+    // API 24-25 clips have no timestamp. Save only copies seen by this service,
+    // so a restart cannot bring a deleted clip back.
+    private var clipChanged = false
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        clipChanged = true
         if (active && isInputViewShown && !profile.sensitive) {
-            lastClipboardText = null
             if (settings.clipboardHistoryEnabled || keyboard?.isClipboardOpen == true) refreshClipboard(capture = true)
         }
     }
@@ -67,13 +71,18 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         store.preferences.registerOnSharedPreferenceChangeListener(this)
         dictionaries = DictionaryRepository(this)
         multilingual = MultilingualSuggestions { dictionaries[it] }
+        loadDictionaries(listOf(settings.language, if (settings.language == "en") "ro" else "en"))
+    }
+    /** Queue suggestions between loads, so the current language never waits for the other one. */
+    private fun loadDictionaries(languages: List<String>) {
+        val language = languages.firstOrNull() ?: return
+        // A slow load can finish, and post this call, after the service is destroyed.
+        if (worker.isShutdown) return
         worker.execute {
-            listOf(settings.language, if (settings.language == "en") "ro" else "en").forEach { language ->
-                runCatching { dictionaries.load(language) }.onFailure {
-                    android.util.Log.e("AsterDictionary", "Could not load bundled $language dictionary", it)
-                }
+            runCatching { dictionaries.load(language) }.onFailure {
+                android.util.Log.e("AsterDictionary", "Could not load bundled $language dictionary", it)
             }
-            main.post { if (active) updateSuggestions() }
+            main.post { if (active) updateSuggestions(); loadDictionaries(languages.drop(1)) }
         }
     }
     override fun onCreateInputView(): View = AsterKeyboardView(this, this).also {
@@ -81,7 +90,22 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     }
     private fun configure() {
         keyboard?.configure(profile, shift.mode, settings, store.wallpaperFile(), store.recentEmoji(), store.emojiCategory())
-        updateSuggestions()
+        updateNavigationIcons(); updateSuggestions()
+    }
+    /** Keep Android's hide and switch-keyboard icons readable on the keyboard background. */
+    private fun updateNavigationIcons() {
+        val darkIcons = keyboard?.darkNavigationIcons ?: return
+        val imeWindow = window?.window ?: return
+        if (Build.VERSION.SDK_INT >= 30) {
+            val flag = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            imeWindow.insetsController?.setSystemBarsAppearance(if (darkIcons) flag else 0, flag)
+        } else if (Build.VERSION.SDK_INT >= 26) {
+            @Suppress("DEPRECATION")
+            imeWindow.decorView.apply {
+                systemUiVisibility = if (darkIcons) systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                    else systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+            }
+        }
     }
     override fun onStartInput(info: EditorInfo, restarting: Boolean) {
         cancelPendingInput()
@@ -112,10 +136,18 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int,
         newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val expected = editor.selection.position()
+        val composingEnd = editor.selection.composingEnd
         val ownUpdate = editor.selection.update(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (!ownUpdate && session.word.isNotEmpty() && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
+            // Keys pressed before the cursor moved still belong after their own word.
+            if (inputQueue.paused) editor.deliverAt(if (candidatesEnd >= 0) candidatesEnd else composingEnd,
+                session.word, newSelStart, newSelEnd) { inputQueue.flush() }
             cancelPendingInput()
             session.reset(); updateSuggestions()
+        } else if (!ownUpdate && session.word.isEmpty() && expected != newSelStart to newSelEnd) {
+            // Undo, automatic spaces, and double-space periods apply only where they were typed.
+            session.reset()
         }
         updateCapitalization()
     }
@@ -134,9 +166,10 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
             .flatMap { personalWords[it].orEmpty() }.map(WordLexicon::normalize).toSet()
     }
     private fun protectedFromCorrection(word: String, preferences: KeyboardSettings, protected: Set<String>): Boolean =
-        WordLexicon.normalize(word) in protected ||
-            multilingual.protectsEnglish(word, preferences.language, preferences.restoreDiacritics) ||
-            (preferences.language != "ro" && preferences.enabledLanguages.filter { it != preferences.language }.any { dictionaries[it]?.isCommon(word) == true })
+        listOf(word, WordLexicon.withoutQuoteEnding(word)).distinct().any { form ->
+            WordLexicon.normalize(form) in protected ||
+                preferences.language != "ro" && preferences.enabledLanguages.filter { it != preferences.language }.any { dictionaries[it]?.isCommon(form) == true }
+        } || multilingual.protectsEnglish(word, preferences.language, preferences.restoreDiacritics)
     private fun correction(word: String): String? {
         if (!profile.assistedTyping || !settings.autoCorrect || !session.correctionAllowed) return null
         if (protectedFromCorrection(word, settings, protectedWords)) return null
@@ -146,6 +179,8 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     }
     private fun cancelPendingInput() { inputQueue.clear(); boundaryTask?.cancel(true); boundaryTask = null }
     private fun atWordBoundary(action: (String?) -> Unit) {
+        // Held keys are being delivered now, so nothing may wait for the worker.
+        if (inputQueue.flushing) { action(null); return }
         val word = session.word
         val dictionary = dictionaries[settings.language]
         val immediate = correction(word)
@@ -158,7 +193,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         // ordered behind this boundary; no already-committed word is rewritten.
         val restore = settings.restoreDiacritics
         val language = settings.language
-        val token = inputQueue.pause()
+        val token = inputQueue.pause { action(null) }
         boundaryTask = boundaryWorker.submit {
             val corrected = runCatching { multilingual.correction(word, language, restore) }.getOrNull()
             main.post { inputQueue.resume(token) { action(corrected) } }
@@ -166,7 +201,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     }
     override fun onText(text: String) = inputQueue.submit {
         val value = if (shift.uppercase && text.length == 1 && text[0].isLetter()) text.uppercase() else text
-        if (profile.assistedTyping && !session.continuesWord(value)) atWordBoundary { typeText(value, it) }
+        if (profile.assistedTyping && !session.continuesWord(value) && TypingSession.correctsAt(value)) atWordBoundary { typeText(value, it) }
         else typeText(value, null)
     }
     private fun typeText(value: String, corrected: String?) {
@@ -212,18 +247,18 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     override fun onCursorMove(steps: Int) = inputQueue.submit {
         if (!active || steps == 0) return@submit
         session.reset()
-        editor.moveBy(steps)
+        editor.moveBy(steps, profile)
         updateSuggestions(); updateCapitalization()
     }
-    private fun currentClipboardText(): String? {
+    private fun currentClipboard(): CopiedText? {
         if (!active || profile.sensitive) return null
         return ClipboardText.read(clipboard)
     }
     private fun clipboardEntries(capture: Boolean): List<ClipboardEntry> {
-        val current = if (capture) currentClipboardText() else null
-        if (!settings.clipboardHistoryEnabled) return current?.let { listOf(ClipboardEntry(it, System.currentTimeMillis())) }.orEmpty()
-        if (current != null && current != lastClipboardText) {
-            clipboardStore.record(current); lastClipboardText = current
+        val current = if (capture) currentClipboard() else null
+        if (!settings.clipboardHistoryEnabled) return current?.let { listOf(ClipboardEntry(it.text, System.currentTimeMillis())) }.orEmpty()
+        if (current != null && (if (current.timestamp > 0) current.timestamp != clipboardStore.lastCopied else clipChanged)) {
+            clipboardStore.record(current.text, current.timestamp); clipChanged = false
         }
         return clipboardStore.entries()
     }
@@ -241,21 +276,21 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         when (action) {
             "pin" -> clipboardStore.togglePin(text)
             "delete" -> clipboardStore.remove(text)
-            "clear" -> clipboardStore.clear()
+            "clear" -> clipboardStore.removeAll()
         }
         refreshClipboard()
     }
     override fun onCommand(command: String, longPress: Boolean) = inputQueue.submit {
         when (command) {
             "shift" -> { if (longPress) shift.lock() else shift.tap(SystemClock.uptimeMillis()); keyboard?.updateShift(shift.mode) }
-            "delete" -> { if (!profile.assistedTyping || !session.backspace()) editor.delete(profile.sensitive); updateSuggestions(); updateCapitalization() }
+            "delete" -> { if (!profile.assistedTyping || !session.backspace()) editor.delete(profile.unreadable); updateSuggestions(); updateCapitalization() }
             "enter" -> atWordBoundary { corrected ->
                 editor.batch { session.finishWord { corrected }; session.reset(); editor.enter(profile) }
                 updateSuggestions(); updateCapitalization()
             }
-            "left", "right" -> { session.reset(); editor.move(command == "right", longPress); updateSuggestions() }
-            "up", "down", "home", "end" -> { session.reset(); editor.navigate(command, longPress); updateSuggestions(); updateCapitalization() }
-            "deleteWord" -> { editor.batch { session.reset(); editor.deleteWord(profile.sensitive) }; updateSuggestions(); updateCapitalization() }
+            "left", "right" -> { session.reset(); editor.move(command == "right", longPress, profile); updateSuggestions() }
+            "up", "down", "home", "end" -> { session.reset(); editor.navigate(command, longPress, profile); updateSuggestions(); updateCapitalization() }
+            "deleteWord" -> { editor.batch { session.reset(); editor.deleteWord(profile.unreadable) }; updateSuggestions(); updateCapitalization() }
             "oneHandedLeft", "oneHandedRight", "oneHandedOff" -> store.update(mapOf("oneHanded" to when (command) {
                 "oneHandedLeft" -> "left"; "oneHandedRight" -> "right"; else -> "off"
             }))
@@ -322,26 +357,28 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         if (key in listOf("recentEmoji", "emojiCategory")) return
         if (key == "clipboardHistoryEnabled") {
             readSettings()
-            if (!settings.clipboardHistoryEnabled) { clipboardStore.clear(); lastClipboardText = null }
+            if (settings.clipboardHistoryEnabled) clipChanged = true // Opting in includes the current clip.
+            else clipboardStore.clear()
             refreshClipboard(capture = keyboard?.isClipboardOpen == true)
             return
         }
-        cancelPendingInput(); session.reset(); readSettings(); updateCapitalization(); configure()
+        // Keep keys typed before and after a change; only its late correction is stale.
+        inputQueue.flush(); session.reset(); readSettings(); updateCapitalization(); configure()
     }
     override fun onFinishInputView(finishingInput: Boolean) {
-        cancelPendingInput()
+        // The old connection is still current here. Android ignores it once its editor closes.
+        inputQueue.flush(); cancelPendingInput()
         emojiGeneration++; emojiSearchTask?.cancel(true)
         keyboard?.cancelPendingTouches(); keyboard?.clearTransientPanels(); session.reset(); active = false; generation++; suggestionTask?.cancel(true)
         keyboard?.showSuggestions(emptyList()); super.onFinishInputView(finishingInput)
     }
     override fun onFinishInput() {
-        cancelPendingInput()
+        inputQueue.flush(); cancelPendingInput()
         emojiGeneration++; emojiSearchTask?.cancel(true)
         session.reset(); active = false; generation++; suggestionTask?.cancel(true); correctionResult = null; shift.reset(); super.onFinishInput()
     }
     override fun onDestroy() {
         clipboard.removePrimaryClipChangedListener(clipboardListener)
-        lastClipboardText = null
         store.preferences.unregisterOnSharedPreferenceChangeListener(this)
         keyboard?.cancelPendingTouches(); keyboard = null; generation++; emojiGeneration++
         cancelPendingInput(); worker.shutdownNow(); emojiWorker.shutdownNow(); boundaryWorker.shutdownNow(); main.removeCallbacksAndMessages(null)

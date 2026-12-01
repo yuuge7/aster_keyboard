@@ -39,28 +39,42 @@ class InputConnectionController(private val connection: () -> InputConnection?) 
         breaks.setText(before)
         val boundary = breaks.preceding(before.length)
         if (boundary >= 0) { selection.deleteBefore(before.length - boundary); ic.deleteSurroundingText(before.length - boundary, 0) }
-        else { selection.reset(); ic.deleteSurroundingTextInCodePoints(1, 0) }
+        else { selection.keyEvent(); ic.deleteSurroundingTextInCodePoints(1, 0) }
     }
     fun enter(profile: EditorProfile) {
         val ic = connection() ?: return
         if (profile.action in setOf(EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH,
                 EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_NEXT,
                 EditorInfo.IME_ACTION_PREVIOUS, EditorInfo.IME_ACTION_DONE)) {
-            selection.reset()
+            selection.keyEvent()
             if (ic.performEditorAction(profile.action)) return
         }
         if (profile.multiline) commit("\n") else key(KeyEvent.KEYCODE_ENTER)
     }
-    fun move(right: Boolean, select: Boolean = false) = key(
-        if (right) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT,
-        if (select) KeyEvent.META_SHIFT_ON else 0)
-    fun navigate(direction: String, select: Boolean = false) {
+    /** Android only moves focus for unmodified arrows, so Shift+arrow selection is always safe. */
+    fun move(right: Boolean, select: Boolean, profile: EditorProfile) {
+        if (select) key(if (right) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_SHIFT_ON)
+        else moveBy(if (right) 1 else -1, profile)
+    }
+    fun navigate(direction: String, select: Boolean, profile: EditorProfile) {
+        if (direction in listOf("up", "down") && !select && !profile.raw) {
+            if (profile.sensitive || !profile.multiline) return
+            val (start, end) = selection.position() ?: return
+            // Android leaves an arrow unhandled when the whole text is selected.
+            if (start != end) { (if (direction == "down") maxOf(start, end) else minOf(start, end)).let { select(it, it) }; return }
+            if (!hasText(after = direction == "down")) return
+        }
         val code = when (direction) {
             "up" -> KeyEvent.KEYCODE_DPAD_UP; "down" -> KeyEvent.KEYCODE_DPAD_DOWN
             "home" -> KeyEvent.KEYCODE_MOVE_HOME; "end" -> KeyEvent.KEYCODE_MOVE_END
             else -> return
         }
         key(code, if (select) KeyEvent.META_SHIFT_ON else 0)
+    }
+    /** An arrow the editor cannot use would move focus, sending typing to another field. */
+    private fun hasText(after: Boolean): Boolean {
+        val ic = connection() ?: return false
+        return !(if (after) ic.getTextAfterCursor(1, 0) else ic.getTextBeforeCursor(1, 0)).isNullOrEmpty()
     }
     fun deleteWord(sensitive: Boolean) {
         if (sensitive) { key(KeyEvent.KEYCODE_DEL); return }
@@ -70,18 +84,63 @@ class InputConnectionController(private val connection: () -> InputConnection?) 
         val length = WordDeletion.length(before)
         if (length > 0) { selection.deleteBefore(length); ic.deleteSurroundingText(length, 0) }
     }
-    fun moveBy(steps: Int) {
+    /**
+     * Moves by whole characters with setSelection, which cannot leave the field.
+     * Finding a character edge needs a short transient read, so private fields are
+     * never moved. Raw editors, such as terminals, handle arrow keys themselves.
+     */
+    fun moveBy(steps: Int, profile: EditorProfile) {
+        val forward = steps > 0
+        var remaining = kotlin.math.abs(steps).coerceAtMost(32)
+        if (remaining == 0 || profile.sensitive) return
+        if (profile.raw) {
+            batch { repeat(remaining) { key(if (forward) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT) } }
+            return
+        }
+        val (start, end) = selection.position() ?: return
         val ic = connection() ?: return
-        ic.beginBatchEdit()
-        try { repeat(kotlin.math.abs(steps).coerceAtMost(32)) { move(steps > 0) } }
-        finally { ic.endBatchEdit() }
+        var target = if (forward) maxOf(start, end) else minOf(start, end)
+        if (start != end) remaining-- // Like an arrow key, the first step collapses a selection.
+        if (remaining > 0) {
+            val text = (if (forward) ic.getTextAfterCursor(256, 0) else ic.getTextBeforeCursor(256, 0))?.toString() ?: return
+            val breaks = BreakIterator.getCharacterInstance(Locale.ROOT)
+            breaks.setText(text)
+            var offset = if (forward) breaks.first() else breaks.last()
+            while (remaining-- > 0) {
+                val next = if (forward) breaks.next() else breaks.previous()
+                if (next == BreakIterator.DONE) break
+                offset = next
+            }
+            target += if (forward) offset else offset - text.length
+        }
+        if (target >= 0 && (start != end || target != start)) select(target, target)
     }
-    fun selectAll() { selection.reset(); connection()?.performContextMenuAction(android.R.id.selectAll) }
-    fun contextAction(action: Int) { selection.reset(); connection()?.performContextMenuAction(action) }
+    private fun select(start: Int, end: Int) {
+        if (connection()?.setSelection(start, end) == true) selection.select(start, end)
+    }
+    /**
+     * Delivers held keys after their own [word] ending at [anchor], then restores
+     * the person's new selection. Does nothing if that word is no longer there.
+     */
+    fun deliverAt(anchor: Int, word: String, start: Int, end: Int, deliver: () -> Unit) {
+        if (anchor < 0 || word.isEmpty()) return
+        batch {
+            select(anchor, anchor)
+            var moved = 0
+            if (before(word.length) == word) {
+                deliver()
+                moved = (selection.position()?.first ?: anchor) - anchor
+            }
+            fun shifted(offset: Int) = if (offset > anchor) maxOf(anchor + moved, offset + moved) else offset
+            select(shifted(start), shifted(end))
+        }
+    }
+    fun selectAll() { selection.keyEvent(); connection()?.performContextMenuAction(android.R.id.selectAll) }
+    fun contextAction(action: Int) { selection.keyEvent(); connection()?.performContextMenuAction(action) }
     fun caps(flags: Int): Boolean = flags != 0 && (connection()?.getCursorCapsMode(flags) ?: 0) != 0
     private fun key(code: Int, meta: Int = 0) {
         val ic = connection() ?: return
-        selection.reset()
+        selection.keyEvent()
         ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, 0, meta))
         ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_UP, code, 0, meta))
     }
