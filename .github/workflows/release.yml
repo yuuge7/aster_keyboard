@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# Wait longer between Gradle's own download retries when Maven Central rate-limits
+# shared runners (HTTP 429). Each retry doubles the wait, starting at 5 seconds.
+env:
+  GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=5000
+
 # Do not add a concurrency group that cancels pending runs: every push needs
 # its own run number and release, including closely spaced pushes.
 jobs:

@@ -19,6 +19,7 @@ import app.aster.aster_keyboard.MainActivity
 import app.aster.aster_keyboard.settings.KeyboardSettings
 import app.aster.aster_keyboard.settings.SettingsStore
 import app.aster.aster_keyboard.settings.ClipboardStore
+import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Future
@@ -46,6 +47,8 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     private lateinit var dictionaries: DictionaryRepository
     private lateinit var multilingual: MultilingualSuggestions
     private val worker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    // Loading 100k-word lists can take seconds; suggestions must never queue behind it.
+    private val loader = Executors.newSingleThreadExecutor()
     private val emojiWorker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val boundaryWorker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val inputQueue = InputDispatchQueue()
@@ -71,18 +74,15 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         store.preferences.registerOnSharedPreferenceChangeListener(this)
         dictionaries = DictionaryRepository(this)
         multilingual = MultilingualSuggestions { dictionaries[it] }
-        loadDictionaries(listOf(settings.language, if (settings.language == "en") "ro" else "en"))
-    }
-    /** Queue suggestions between loads, so the current language never waits for the other one. */
-    private fun loadDictionaries(languages: List<String>) {
-        val language = languages.firstOrNull() ?: return
-        // A slow load can finish, and post this call, after the service is destroyed.
-        if (worker.isShutdown) return
-        worker.execute {
-            runCatching { dictionaries.load(language) }.onFailure {
-                android.util.Log.e("AsterDictionary", "Could not load bundled $language dictionary", it)
+        // Curated corrections work before the lists load; refresh once each language is ready.
+        val languages = listOf(settings.language, if (settings.language == "en") "ro" else "en")
+        loader.execute {
+            languages.forEach { language ->
+                runCatching { dictionaries.load(language) }.onFailure {
+                    android.util.Log.e("AsterDictionary", "Could not load bundled $language dictionary", it)
+                }
+                main.post { if (active) updateSuggestions() }
             }
-            main.post { if (active) updateSuggestions(); loadDictionaries(languages.drop(1)) }
         }
     }
     override fun onCreateInputView(): View = AsterKeyboardView(this, this).also {
@@ -381,7 +381,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         clipboard.removePrimaryClipChangedListener(clipboardListener)
         store.preferences.unregisterOnSharedPreferenceChangeListener(this)
         keyboard?.cancelPendingTouches(); keyboard = null; generation++; emojiGeneration++
-        cancelPendingInput(); worker.shutdownNow(); emojiWorker.shutdownNow(); boundaryWorker.shutdownNow(); main.removeCallbacksAndMessages(null)
+        cancelPendingInput(); loader.shutdownNow(); worker.shutdownNow(); emojiWorker.shutdownNow(); boundaryWorker.shutdownNow(); main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 }

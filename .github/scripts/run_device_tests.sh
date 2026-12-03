@@ -9,6 +9,22 @@ adb="$ANDROID_HOME/platform-tools/adb"
 avdmanager="$(command -v avdmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager")"
 log="${RUNNER_TEMP:-/tmp}/aster-emulator.log"
 export ANDROID_SERIAL=emulator-5554
+gradle_log="${RUNNER_TEMP:-/tmp}/aster-gradle.log"
+cd "$(dirname "$0")/../../android"
+
+# Shared CI runners are sometimes rate-limited by Maven Central (HTTP 429).
+# Retry only download failures, with growing waits, before the emulator starts.
+build_with_retries() {
+  for attempt in 1 2 3 4; do
+    if ./gradlew "$@" --no-daemon 2>&1 | tee "$gradle_log"; then return 0; fi
+    if ! grep -qE 'status code (429|5[0-9][0-9])|Could not (GET|HEAD|resolve)|Connection reset|Read timed out|connect timed out' "$gradle_log"       || [ "$attempt" = 4 ]; then
+      return 1
+    fi
+    echo "::warning::Dependency download failed (attempt $attempt). Retrying in $((attempt * 60)) seconds."
+    sleep $((attempt * 60))
+  done
+}
+build_with_retries :app:assembleDebug :app:assembleDebugAndroidTest
 
 if ! [ -w /dev/kvm ]; then
   echo "::error::Hardware acceleration (/dev/kvm) is unavailable." >&2
@@ -40,5 +56,5 @@ fi
 "$adb" shell settings put global hide_error_dialogs 1
 "$adb" shell input keyevent 82
 
-cd "$(dirname "$0")/../../android"
+# Everything is already built and downloaded; test failures are never retried.
 ./gradlew :app:connectedDebugAndroidTest --no-daemon
