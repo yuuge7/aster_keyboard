@@ -8,8 +8,9 @@ on:
 permissions:
   contents: write
 
-# Wait longer between Gradle's own download retries when Maven Central rate-limits
-# shared runners (HTTP 429). Each retry doubles the wait, starting at 5 seconds.
+# Maven Central rate-limits shared runners (HTTP 429), so each job installs
+# .github/gradle/maven-central-mirror.init.gradle to use Google's mirror of it.
+# Gradle's own download retries also wait longer: each doubles, starting at 5 s.
 env:
   GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=5000
 
@@ -59,6 +60,8 @@ jobs:
           flutter config --jdk-dir="$JAVA_HOME"
           flutter config --android-sdk="$ANDROID_HOME"
           chmod +x android/gradlew
+          mkdir -p "$HOME/.gradle/init.d"
+          cp .github/gradle/maven-central-mirror.init.gradle "$HOME/.gradle/init.d/"
           flutter pub get --enforce-lockfile
 
       - name: Allow hardware acceleration
@@ -118,6 +121,8 @@ jobs:
           flutter config --jdk-dir="$JAVA_HOME"
           flutter config --android-sdk="$ANDROID_HOME"
           chmod +x android/gradlew
+          mkdir -p "$HOME/.gradle/init.d"
+          cp .github/gradle/maven-central-mirror.init.gradle "$HOME/.gradle/init.d/"
 
       - name: Resolve locked dependencies
         run: flutter pub get --enforce-lockfile
