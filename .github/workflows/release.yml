@@ -8,11 +8,30 @@ on:
 permissions:
   contents: write
 
-# Maven Central rate-limits shared runners (HTTP 429), so each job installs
-# .github/gradle/maven-central-mirror.init.gradle to use Google's mirror of it.
-# Gradle's own download retries also wait longer: each doubles, starting at 5 s.
 env:
   GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=5000
+  # Maven Central rate-limits GitHub runners (HTTP 429). This Gradle init script
+  # downloads Maven Central artifacts from Google's mirror of it instead.
+  GRADLE_MIRROR_INIT: |
+    def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    def useMirror = { repos ->
+        repos.withType(MavenArtifactRepository).configureEach {
+            if (it.url?.host in ['repo.maven.apache.org', 'repo1.maven.org']) it.url = mirror
+        }
+    }
+    beforeSettings { settings ->
+        useMirror(settings.pluginManagement.repositories)
+        settings.pluginManagement.repositories {
+            maven { url = mirror }
+            google()
+            gradlePluginPortal()
+        }
+        useMirror(settings.dependencyResolutionManagement.repositories)
+    }
+    beforeProject { project ->
+        useMirror(project.repositories)
+        useMirror(project.buildscript.repositories)
+    }
 
 # Do not add a concurrency group that cancels pending runs: every push needs
 # its own run number and release, including closely spaced pushes.
@@ -24,8 +43,6 @@ jobs:
     # Tests never need signing secrets or permission to publish.
     permissions:
       contents: read
-    env:
-      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
     defaults:
       run:
         shell: bash
@@ -43,11 +60,19 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Set up Android SDK, emulator, and system image
+      - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          # cmdline-tools;latest provides an avdmanager that reads current system images.
-          packages: 'cmdline-tools;latest platform-tools emulator platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 ${{ env.SYSTEM_IMAGE }}'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+
+      # The runner's preinstalled avdmanager cannot read current system images.
+      - name: Install current Android command-line tools
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools"
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
@@ -60,20 +85,37 @@ jobs:
         run: |
           flutter config --jdk-dir="$JAVA_HOME"
           flutter config --android-sdk="$ANDROID_HOME"
+          flutter pub get --enforce-lockfile
           chmod +x android/gradlew
           mkdir -p "$HOME/.gradle/init.d"
-          cp .github/gradle/maven-central-mirror.init.gradle "$HOME/.gradle/init.d/"
-          flutter pub get --enforce-lockfile
+          printf '%s' "$GRADLE_MIRROR_INIT" > "$HOME/.gradle/init.d/maven-central-mirror.gradle"
+
+      - name: Build the app and its device tests
+        working-directory: android
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
 
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
 
+      # Headless mode keeps the desktop clipboard from replacing sensitive-clip metadata.
       - name: Run keyboard tests on an Android emulator
-        run: bash .github/scripts/run_device_tests.sh "$SYSTEM_IMAGE"
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          working-directory: android
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb shell input keyevent 82
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon
 
   release:
     needs: device-tests
@@ -105,7 +147,7 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Set up Android SDK and command-line tools
+      - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
@@ -121,12 +163,10 @@ jobs:
         run: |
           flutter config --jdk-dir="$JAVA_HOME"
           flutter config --android-sdk="$ANDROID_HOME"
+          flutter pub get --enforce-lockfile
           chmod +x android/gradlew
           mkdir -p "$HOME/.gradle/init.d"
-          cp .github/gradle/maven-central-mirror.init.gradle "$HOME/.gradle/init.d/"
-
-      - name: Resolve locked dependencies
-        run: flutter pub get --enforce-lockfile
+          printf '%s' "$GRADLE_MIRROR_INIT" > "$HOME/.gradle/init.d/maven-central-mirror.gradle"
 
       - name: Analyze Dart
         run: flutter analyze
