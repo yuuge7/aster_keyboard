@@ -6,7 +6,11 @@ set -euo pipefail
 : "${ANDROID_HOME:?ANDROID_HOME must point to the Android SDK}"
 image="${1:?Pass the installed system image, such as system-images;android-36;google_apis;x86_64}"
 adb="$ANDROID_HOME/platform-tools/adb"
-avdmanager="$(command -v avdmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager")"
+# Older avdmanager builds cannot read the version 4 devices.xml shipped with
+# current system images, so prefer the cmdline-tools;latest package.
+avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+[ -x "$avdmanager" ] || avdmanager="$(command -v avdmanager)"
+avd_home="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 log="${RUNNER_TEMP:-/tmp}/aster-emulator.log"
 export ANDROID_SERIAL=emulator-5554
 gradle_log="${RUNNER_TEMP:-/tmp}/aster-gradle.log"
@@ -32,6 +36,11 @@ if ! [ -w /dev/kvm ]; then
 fi
 
 echo no | "$avdmanager" create avd --force --name aster-ci --package "$image" --device pixel_6
+# avdmanager can report errors and still exit successfully.
+if ! [ -f "$avd_home/aster-ci.ini" ]; then
+  echo "::error::avdmanager did not create the aster-ci emulator." >&2
+  exit 1
+fi
 "$ANDROID_HOME/emulator/emulator" -avd aster-ci -port 5554 -no-window -no-snapshot \
   -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$log" 2>&1 &
 emulator_pid=$!

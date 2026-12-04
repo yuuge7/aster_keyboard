@@ -46,7 +46,8 @@ jobs:
       - name: Set up Android SDK, emulator, and system image
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: 'platform-tools emulator platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 ${{ env.SYSTEM_IMAGE }}'
+          # cmdline-tools;latest provides an avdmanager that reads current system images.
+          packages: 'cmdline-tools;latest platform-tools emulator platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 ${{ env.SYSTEM_IMAGE }}'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
