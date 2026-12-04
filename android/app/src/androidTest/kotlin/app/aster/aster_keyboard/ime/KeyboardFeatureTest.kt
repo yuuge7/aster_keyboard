@@ -318,6 +318,7 @@ class KeyboardFeatureTest {
         type("hello"); click("Space, hold to switch language"); type("world")
         click("Keyboard tools"); click("Delete previous word")
         await { text() == "hello " }
+        await { node("Keyboard tools list") != null }
         node("Keyboard tools list")!!.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         screenshot("editing-tools")
         click("Start of line, hold to select")
@@ -347,7 +348,7 @@ class KeyboardFeatureTest {
         assertEquals("hello", text())
         click("Keyboard tools"); click("Hide toolbar")
         await { !store.read().showToolbar }
-        click("Keyboard tools"); assertNotNull(node(picker))
+        click("Keyboard tools"); await("The picker must stay reachable") { node(picker) != null }
     }
     @Test fun romanianDiacriticsAndLanguageSwitchUseRealKeys() {
         click("Switch English and Romanian, hold to choose another keyboard")
@@ -356,7 +357,7 @@ class KeyboardFeatureTest {
         type("multumesc"); await { node("Insert suggestion mulțumesc") != null }
         click("Space, hold to switch language"); await { text() == "mulțumesc " }
         listOf("a" to "ă", "a" to "â", "i" to "î", "s" to "ș", "t" to "ț").forEach { (key, accent) ->
-            assertTrue(node("$key, hold for alternatives")!!.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            await("Could not hold $key") { node("$key, hold for alternatives")?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true }
             click(accent)
         }
         await { text() == "mulțumesc ăâîșț" }
@@ -473,8 +474,7 @@ class KeyboardFeatureTest {
         node("q, hold for alternatives")!!.getBoundsInScreen(letter)
         assertTrue("Empty suggestions must not reserve a blank row", letter.top - language.bottom <= 8 * context.resources.displayMetrics.density)
         click("Keyboard tools"); click("Hide toolbar")
-        await { !store.read().showToolbar }
-        assertNull(node("Open keyboard settings"))
+        await("The toolbar must hide its settings button") { !store.read().showToolbar && node("Open keyboard settings") == null }
         click("Keyboard tools"); click("Clipboard")
         await { node("Turn history on") != null }
         click("Letters"); click("Keyboard tools"); click("Show toolbar")
@@ -482,12 +482,12 @@ class KeyboardFeatureTest {
     }
     @Test fun emojiStartsWithRecentAndRemembersCategoryAcrossEditorRestarts() {
         click("Emoji")
-        assertTrue(node("Recent emoji")!!.isSelected)
+        await("Emoji must open on Recent") { node("Recent emoji")?.isSelected == true }
         click("Nature emoji"); click(EmojiCatalog.description("🐱")); click("Letters")
         await { text() == "🐱" }
         instrumentation.runOnMainSync { activity.getSystemService(InputMethodManager::class.java).restartInput(field) }
         click("Emoji")
-        assertTrue(node("Nature emoji")!!.isSelected)
+        await("Emoji must reopen on Nature") { node("Nature emoji")?.isSelected == true }
         assertEquals("Nature", SettingsStore(context).emojiCategory())
         click("Recent emoji")
         await { node("Recent emoji")?.isSelected == true && node(EmojiCatalog.description("🐱")) != null }
@@ -510,7 +510,7 @@ class KeyboardFeatureTest {
         click("Clear emoji search"); type("zzzzunfindable")
         await { node("Emoji search: zzzzunfindable") != null }
         click("Finish emoji search")
-        assertNotNull(node("Search emoji")); assertEquals("hello❤️", text())
+        await { node("Search emoji") != null }; assertEquals("hello❤️", text())
         click("Letters"); type("x"); await { text() == "hello❤️x" }
     }
     @Test fun emojiSearchWorksWithHiddenToolbarAndResetsOnEditorChange() {
@@ -519,8 +519,8 @@ class KeyboardFeatureTest {
         click("Keyboard tools"); click("Emoji"); click("Search emoji"); type("romania")
         await { node(EmojiCatalog.description("🇷🇴")) != null }
         assertEquals("", text())
-        click("Back to emoji categories"); assertNotNull(node("Search emoji"))
-        click("Search emoji"); assertNotNull(node("Emoji search: "))
+        click("Back to emoji categories"); await { node("Search emoji") != null }
+        click("Search emoji"); await { node("Emoji search: ") != null }
         type("coffee")
         instrumentation.runOnMainSync { activity.getSystemService(InputMethodManager::class.java).restartInput(field) }
         await { node("Keyboard tools") != null && node("Emoji search: coffee") == null }
@@ -567,7 +567,10 @@ class KeyboardFeatureTest {
         assertTrue(app.aster.aster_keyboard.settings.ClipboardStore(context).entries().isEmpty())
     }
     private fun symbol(value: String) {
-        click("Numbers and symbols"); click(if (node(value) != null) value else "$value, hold for alternatives"); click("Letters")
+        click("Numbers and symbols")
+        val alternative = "$value, hold for alternatives"
+        await("Symbol $value did not appear") { node(alternative) != null || node(value) != null }
+        click(if (node(alternative) != null) alternative else value); click("Letters")
     }
     private fun setField(value: String, cursor: Int = value.length) {
         instrumentation.runOnMainSync {
