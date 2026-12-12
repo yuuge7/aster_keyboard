@@ -66,10 +66,15 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
 
       # The runner's preinstalled avdmanager cannot read current system images.
+      # SHA-256 of the pinned archive. Its SHA-1 and size match Google's
+      # repository2-3.xml manifest; update both together when bumping the build.
       - name: Install current Android command-line tools
+        env:
+          CMDLINE_TOOLS_SHA256: c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
         run: |
           curl -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" \
             https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip
+          echo "$CMDLINE_TOOLS_SHA256  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools"
           rm -rf "$ANDROID_HOME/cmdline-tools/latest"
           mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
@@ -176,7 +181,11 @@ jobs:
         # differently, so pixel comparison cannot pass here. --update-goldens
         # skips only the image diff; every other assertion (overflow, layout,
         # behavior) still runs. The rewritten PNGs are never committed.
-        run: flutter test --update-goldens
+        run: |
+          flutter test --update-goldens --coverage
+          awk -F: '/^LF:/ { found += $2 } /^LH:/ { hit += $2 }
+            END { printf "Dart line coverage: %.1f%% (%d of %d lines)\n", found ? hit * 100 / found : 0, hit, found }' \
+            coverage/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Restore the release signing identity
         env:

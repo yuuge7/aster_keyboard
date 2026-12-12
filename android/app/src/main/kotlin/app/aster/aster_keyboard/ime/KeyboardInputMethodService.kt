@@ -74,10 +74,21 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         store.preferences.registerOnSharedPreferenceChangeListener(this)
         dictionaries = DictionaryRepository(this)
         multilingual = MultilingualSuggestions { dictionaries[it] }
-        // Curated corrections work before the lists load; refresh once each language is ready.
-        val languages = listOf(settings.language, if (settings.language == "en") "ro" else "en")
+        loadDictionaries()
+    }
+    /**
+     * Loads only the lists the enabled languages use; Romanian typing also searches English.
+     * Curated corrections work before the lists load; refresh once each language is ready.
+     */
+    private fun loadDictionaries() {
+        if (!::dictionaries.isInitialized || loader.isShutdown) return
+        val needed = (listOf(settings.language) + settings.enabledLanguages +
+            if ("ro" in settings.enabledLanguages) listOf("en") else emptyList())
+            .distinct().filter { dictionaries[it] == null }
+        if (needed.isEmpty()) return
         loader.execute {
-            languages.forEach { language ->
+            needed.forEach { language ->
+                // load() skips a language queued twice before its first load finished.
                 runCatching { dictionaries.load(language) }.onFailure {
                     android.util.Log.e("AsterDictionary", "Could not load bundled $language dictionary", it)
                 }
@@ -92,6 +103,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         keyboard?.configure(profile, shift.mode, settings, store.wallpaperFile(), store.recentEmoji(), store.emojiCategory())
         updateNavigationIcons(); updateSuggestions()
     }
+    override fun onAppearanceChanged() = updateNavigationIcons()
     /** Keep Android's hide and switch-keyboard icons readable on the keyboard background. */
     private fun updateNavigationIcons() {
         val darkIcons = keyboard?.darkNavigationIcons ?: return
@@ -164,6 +176,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
             .mapValues { (_, words) -> words.lines().filter { it.isNotBlank() }.toSet() }
         protectedWords = (settings.enabledLanguages + MultilingualSuggestions.languages(settings.language)).distinct()
             .flatMap { personalWords[it].orEmpty() }.map(WordLexicon::normalize).toSet()
+        loadDictionaries() // Enabling a language later loads its list without a restart.
     }
     private fun protectedFromCorrection(word: String, preferences: KeyboardSettings, protected: Set<String>): Boolean =
         listOf(word, WordLexicon.withoutQuoteEnding(word)).distinct().any { form ->
@@ -320,7 +333,10 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
             }
             "settings" -> {
                 session.reset(); requestHideSelf(0)
-                startActivity(Intent(this, MainActivity::class.java).putExtra("openSettings", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                // CLEAR_TOP delivers the request even when another companion screen,
+                // such as the native test fields, is above MainActivity in its task.
+                startActivity(Intent(this, MainActivity::class.java).putExtra("openSettings", true).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }
         }
     }

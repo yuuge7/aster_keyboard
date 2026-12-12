@@ -3,6 +3,7 @@ package app.aster.aster_keyboard.settings
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
+import kotlin.math.roundToInt
 
 data class KeyboardSettings(
     val theme: String = "system", val language: String = "en",
@@ -26,7 +27,8 @@ data class KeyboardSettings(
         "autoCapitalization" to autoCapitalization, "punctuationSpace" to punctuationSpace,
         "doubleSpacePeriod" to doubleSpacePeriod, "restoreDiacritics" to restoreDiacritics,
         "numberRow" to numberRow, "haptics" to haptics, "sound" to sound, "keyHeight" to keyHeight,
-        "wallpaperDim" to wallpaperDim.toDouble(), "personalWordsEn" to personalWordsEn,
+        // Stored as a float; 0.85f.toDouble() is 0.8500000238..., above Flutter's slider maximum.
+        "wallpaperDim" to (wallpaperDim * 100).roundToInt() / 100.0, "personalWordsEn" to personalWordsEn,
         "personalWordsRo" to personalWordsRo,
         "keySpacing" to keySpacing, "keyCornerRadius" to keyCornerRadius,
         "keyBorders" to keyBorders, "secondarySymbols" to secondarySymbols,
@@ -63,29 +65,7 @@ class SettingsStore(private val context: Context) {
         "appVersion" to context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty(),
     )
     fun update(patch: Map<*, *>) {
-        val values = read().toMap().toMutableMap()
-        patch.forEach { (key, value) ->
-            require(key is String && key in values) { "Unknown keyboard setting" }
-            val old = values[key]
-            values[key] = when (old) {
-                is Boolean -> { require(value is Boolean); value }
-                is Int -> { require(value is Number); SettingsConstraints.integer(key, value) }
-                is Double -> { require(value is Number && value.toDouble().isFinite()); value.toDouble().coerceIn(0.0, .85) }
-                else -> { require(value is String); value }
-            }
-        }
-        require(values["theme"] in listOf("system", "light", "dark")) { "Choose a valid theme" }
-        require(values["oneHanded"] in listOf("off", "left", "right")) { "Choose a valid keyboard position" }
-        require(values["englishEnabled"] == true || values["romanianEnabled"] == true) { "Keep at least one language enabled" }
-        val languages = listOfNotNull("en".takeIf { values["englishEnabled"] == true }, "ro".takeIf { values["romanianEnabled"] == true })
-        if (values["language"] !in languages) values["language"] = languages.first()
-        listOf("personalWordsEn", "personalWordsRo").forEach { key ->
-            val words = (values[key] as String).lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            require(words.size <= 500 && words.all { it.length <= 40 && it.all { c -> c.isLetter() || c in "'-’" } }) {
-                "Use up to 500 words per language, one word per line (letters, apostrophes and hyphens only)"
-            }
-            values[key] = words.joinToString("\n")
-        }
+        val values = SettingsConstraints.merge(read().toMap(), patch)
         preferences.edit().apply {
             values.forEach { (key, value) -> when (value) {
                 is Boolean -> putBoolean(key, value)

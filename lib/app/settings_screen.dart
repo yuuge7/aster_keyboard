@@ -16,7 +16,9 @@ class SettingsScreen extends StatefulWidget {
   });
   final KeyboardSettings settings;
   final bool busy;
-  final Future<void> Function(Map<String, Object?>) onSave;
+
+  /// Completes with whether Android saved the patch.
+  final Future<bool> Function(Map<String, Object?>) onSave;
   final Future<void> Function() onChooseWallpaper, onRemoveWallpaper;
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -139,7 +141,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 8),
         const Text('Wallpaper dimming'),
         Slider(
-          value: dim ?? settings.number('wallpaperDim'),
+          // Native storage is a float, so a saved maximum can exceed .85 slightly.
+          value: (dim ?? settings.number('wallpaperDim')).clamp(0.0, .85),
           min: 0,
           max: .85,
           divisions: 17,
@@ -147,10 +150,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onChanged: widget.busy
               ? null
               : (value) => setState(() => dim = value),
-          onChangeEnd: (value) async {
-            await widget.onSave({'wallpaperDim': value});
-            if (mounted) setState(() => dim = null);
-          },
+          onChangeEnd: widget.busy
+              ? null
+              : (value) async {
+                  await widget.onSave({'wallpaperDim': value});
+                  if (mounted) setState(() => dim = null);
+                },
         ),
       ],
       Text(
@@ -323,13 +328,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const SizedBox(height: 24),
     ],
   );
-  Future<void> editDictionary() async {
-    final values = await showDialog<Map<String, Object?>>(
-      context: context,
-      builder: (_) => PersonalDictionaryDialog(settings: settings),
-    );
-    if (values != null && mounted) await widget.onSave(values);
-  }
+
+  /// The dialog saves itself and stays open until Android accepts the words.
+  Future<void> editDictionary() => showDialog<void>(
+    context: context,
+    builder: (_) =>
+        PersonalDictionaryDialog(settings: settings, onSave: widget.onSave),
+  );
 }
 
 class KeyboardPreview extends StatelessWidget {

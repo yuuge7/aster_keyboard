@@ -187,21 +187,25 @@ class _KeyboardHomeState extends State<KeyboardHome>
     }
   }
 
-  Future<void> action(
+  /// Returns whether [callback] completed; failures are shown as a message.
+  Future<bool> action(
     Future<void> Function() callback, {
     bool saving = false,
   }) async {
-    if (saving && busy) return;
+    if (saving && busy) return false;
     if (saving) setState(() => busy = true);
     try {
       await callback();
+      return true;
     } on PlatformException catch (exception) {
       message(
         exception.message ??
             'Android could not complete this action. Try again.',
       );
+      return false;
     } on MissingPluginException {
       message('This action requires the Android app.');
+      return false;
     } finally {
       if (mounted && saving) setState(() => busy = false);
     }
@@ -355,6 +359,8 @@ class _KeyboardHomeState extends State<KeyboardHome>
                     Text(
                       status.selected
                           ? 'Open any app and start typing.'
+                          : status.enabled
+                          ? 'Choose Aster in Android’s keyboard picker.'
                           : 'Two steps in Android Settings.',
                       style: TextStyle(color: scheme.onPrimaryContainer),
                     ),

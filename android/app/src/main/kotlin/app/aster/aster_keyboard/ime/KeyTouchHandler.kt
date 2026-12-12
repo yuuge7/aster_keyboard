@@ -30,6 +30,17 @@ internal class KeyTouchTarget(context: Context, private val key: View) : FrameLa
     }
 }
 
+/** Pure gesture geometry, kept separate from Android views for JVM tests. */
+internal object KeyGesture {
+    /** A mostly horizontal move of at least one cursor step (and the touch slop) starts a Space drag. */
+    fun startsDrag(dx: Float, dy: Float, slop: Float, step: Float) = abs(dx) >= maxOf(slop, step) && abs(dx) > abs(dy)
+    /** New cursor steps for total offset [dx], given [moved] steps already sent; at most 8 per event. */
+    fun dragSteps(dx: Float, step: Float, moved: Int) = ((dx / step).toInt() - moved).coerceIn(-8, 8)
+    /** Whether a touch drifted beyond the key plus [slop], which cancels the press. */
+    fun outside(x: Float, y: Float, width: Int, height: Int, slop: Float) =
+        x < -slop || x > width + slop || y < -slop || y > height + slop
+}
+
 /** Pointer IDs, drift tolerance, holds, and spacebar dragging share one gesture lifecycle. */
 internal class KeyTouchHandler(
     private val view: View,
@@ -88,13 +99,13 @@ internal class KeyTouchHandler(
                 if (index < 0) return true
                 val x = event.getX(index); val y = event.getY(index)
                 val dx = x - startX; val dy = y - startY
-                if (cursorMove != null && !held && !dragging && abs(dx) >= maxOf(slop, cursorStep) && abs(dx) > abs(dy)) {
+                if (cursorMove != null && !held && !dragging && KeyGesture.startsDrag(dx, dy, slop, cursorStep)) {
                     dragging = true; handler.removeCallbacks(hold); holdFeedback()
                 }
                 if (dragging) {
-                    val steps = ((dx / cursorStep).toInt() - cursorSteps).coerceIn(-8, 8)
+                    val steps = KeyGesture.dragSteps(dx, cursorStep, cursorSteps)
                     if (steps != 0) { cursorSteps += steps; cursorMove?.invoke(steps) }
-                } else if (x < -slop || x > view.width + slop || y < -slop || y > view.height + slop) cancel()
+                } else if (KeyGesture.outside(x, y, view.width, view.height, slop)) cancel()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(event.actionIndex) == pointer) finish()

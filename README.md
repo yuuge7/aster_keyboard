@@ -129,7 +129,7 @@ pubspec.yaml                    Dependencies and release-version baseline
 pubspec.lock                    Locked Dart dependencies
 ```
 
-The platform channel is `app.aster/keyboard`; it carries activation status, preferences, wallpaper selection, and navigation. `SettingsStore` is the source of truth for Flutter and the IME. Keyboard events are handled through Android's `InputMethodService` and `InputConnection`, independently of the Flutter companion. Dictionary loading and suggestions run on a worker thread. `TypingSession` and `WordLexicon` isolate typing policies for JVM tests without a device.
+The platform channel is `app.aster/keyboard`; it carries activation status, preferences, wallpaper selection, and navigation. `SettingsStore` is the source of truth for Flutter and the IME. Keyboard events are handled through Android's `InputMethodService` and `InputConnection`, independently of the Flutter companion. Dictionary loading and suggestions run on a worker thread. `TypingSession`, `WordLexicon`, `EditorProfile`, `SettingsConstraints` (settings validation), and `KeyGesture` (touch geometry) isolate their policies for JVM tests without a device. The keyboard loads only the dictionaries its enabled languages use (Romanian typing also searches English) and decodes wallpapers off the UI thread.
 
 ## Contribute and validate changes
 

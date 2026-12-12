@@ -409,4 +409,137 @@ void main() {
     expect(tester.widget<SegmentedButton<String>>(target).selected, {'right'});
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Setup names the one remaining step when Aster is enabled', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(KeyboardBridge.channel, (call) async {
+          if (call.method == 'getStatus') {
+            return {'enabled': true, 'selected': false, 'apiLevel': 36};
+          }
+          if (call.method == 'consumeSettingsRequest') return false;
+          return preferences;
+        });
+    await tester.pumpWidget(const AsterApp());
+    await tester.pumpAndSettle();
+    expect(find.text('One more step'), findsOneWidget);
+    expect(
+      find.text('Choose Aster in Android’s keyboard picker.'),
+      findsOneWidget,
+    );
+    expect(find.text('Two steps in Android Settings.'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Maximum wallpaper dimming saved as a native float stays usable',
+    (tester) async {
+      // Android stores .85 as a float; an older native side returned 0.85f.toDouble().
+      preferences['wallpaperPath'] = '/missing/keyboard-wallpaper.jpg';
+      preferences['wallpaperDim'] = 0.8500000238418579;
+      await tester.pumpWidget(const AsterApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Wallpaper dimming'),
+        300,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const PageStorageKey('keyboardSettings')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final slider = tester.widget<Slider>(
+        find.byWidgetPredicate(
+          (widget) => widget is Slider && widget.max == .85,
+        ),
+      );
+      expect(slider.value, .85);
+    },
+  );
+
+  testWidgets(
+    'Personal dictionary names invalid words and stays open until Android saves',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var reject = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(KeyboardBridge.channel, (call) async {
+            if (call.method == 'getStatus') {
+              return {'enabled': true, 'selected': true, 'apiLevel': 36};
+            }
+            if (call.method == 'consumeSettingsRequest') return false;
+            if (call.method == 'updateSettings') {
+              if (reject) {
+                throw PlatformException(
+                  code: 'invalid_setting',
+                  message: 'Use up to 500 words per language.',
+                );
+              }
+              preferences.addAll(
+                Map<String, Object?>.from(call.arguments as Map),
+              );
+            }
+            return preferences;
+          });
+      await tester.pumpWidget(const AsterApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Personal dictionary'),
+        400,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const PageStorageKey('keyboardSettings')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(find.text('Personal dictionary'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Română'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('dictionary-ro')),
+        'Ștefan\nab1',
+      );
+      await tester.tap(find.text('English'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('dictionary-en')),
+        'Alexandra',
+      );
+      await tester.tap(find.text('Save words'));
+      await tester.pumpAndSettle();
+      // The error names the word and shows the language that contains it.
+      expect(find.textContaining('Română: “ab1”'), findsOneWidget);
+      expect(find.byKey(const ValueKey('dictionary-ro')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('dictionary-ro')),
+        'Ștefan',
+      );
+      await tester.tap(find.text('Save words'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.textContaining('were not saved'), findsOneWidget);
+      expect(find.text('Ștefan'), findsOneWidget);
+      expect(preferences['personalWordsRo'], '');
+      reject = false;
+      await tester.tap(find.text('Save words'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(preferences['personalWordsEn'], 'Alexandra');
+      expect(preferences['personalWordsRo'], 'Ștefan');
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

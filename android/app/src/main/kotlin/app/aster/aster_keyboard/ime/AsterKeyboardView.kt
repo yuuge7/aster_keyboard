@@ -36,6 +36,13 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         fun onClipboardPaste(text: String) {}
         fun onClipboardAction(action: String, text: String) {}
         fun onCursorMove(steps: Int) {}
+        /** A wallpaper finished loading or was removed, changing the keyboard's light/dark appearance. */
+        fun onAppearanceChanged() {}
+    }
+    private companion object {
+        val photoDecoder: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "AsterWallpaper").apply { isDaemon = true }
+        }
     }
     private data class Key(val label: String, val value: String = label, val command: String? = null,
         val weight: Float = 1f, val alternates: List<String> = emptyList())
@@ -114,9 +121,33 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         keyColor = Color.parseColor(if (dark) "#233249" else "#FFFFFF")
         val stamp = wallpaper?.let { "${it.absolutePath}:${it.lastModified()}" }.orEmpty()
         if (stamp != photoStamp) {
-            photo = wallpaper?.let { BitmapFactory.decodeFile(it.absolutePath) }; photoStamp = stamp
+            photoStamp = stamp
+            if (wallpaper == null) photo = null else decodePhoto(wallpaper, stamp)
         }
         setBackgroundColor(surface); render(); invalidate()
+    }
+    /** Decodes off the UI thread, sampled to the keyboard's size; the previous photo stays until then. */
+    private fun decodePhoto(file: File, stamp: String) {
+        val targetWidth = resources.displayMetrics.widthPixels
+        val targetHeight = dp(300)
+        photoDecoder.execute {
+            val bitmap = runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= targetWidth && bounds.outHeight / (sample * 2) >= targetHeight) sample *= 2
+                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull()
+            // View.post, not [handler]: cancelPendingTouches clears every message on [handler].
+            post {
+                if (stamp != photoStamp) return@post
+                // Key translucency and navigation icons depend only on whether a photo exists.
+                val restyle = (photo == null) != (bitmap == null)
+                photo = bitmap
+                if (restyle) { render(); listener.onAppearanceChanged() }
+                invalidate()
+            }
+        }
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -184,7 +215,9 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         searchLabel = null; searchResults = null; searchScroller = null
         val topBar = if (settings.showToolbar && emojiSearch == null) FrameLayout(context).also { strip ->
             toolbarRow = toolbar().also { strip.addView(it, FrameLayout.LayoutParams(-1, -1)) }
-            addView(strip, LayoutParams(-1, dp(48)))
+            // Landscape leaves little height for the editor. Match the 40dp landscape
+            // key rows; portrait keeps 48dp touch targets.
+            addView(strip, LayoutParams(-1, dp(if (landscape) 40 else 48)))
         } else null
         if (emojiSearch != null) {
             emojiSearchPanel()
