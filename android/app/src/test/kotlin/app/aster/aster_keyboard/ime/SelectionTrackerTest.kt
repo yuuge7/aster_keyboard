@@ -60,4 +60,13 @@ class SelectionTrackerTest {
         assertTrue(tracker.update(3, 3, -1, -1))
         tracker.reset(); assertNull(tracker.position())
     }
+    @Test fun aMissingCompositionAtOurOwnCursorIsNotACursorMove() {
+        val tracker = SelectionTracker(); tracker.reset(4, 4)
+        tracker.compose(1); tracker.compose(2)
+        assertTrue(tracker.update(5, 5, -1, -1)); assertTrue(tracker.takeCompositionLost())
+        assertFalse("Reported once", tracker.takeCompositionLost())
+        assertEquals("A late report does not move the cursor back", 6 to 6, tracker.position())
+        assertFalse(tracker.update(2, 2, -1, -1)); assertFalse(tracker.takeCompositionLost())
+        assertEquals(2 to 2, tracker.position())
+    }
 }

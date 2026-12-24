@@ -594,8 +594,8 @@ class KeyboardFeatureTest {
     @Test fun possessivesQuotesFragmentsAndIdentifiersStayAsTyped() {
         type("today"); symbol("'"); type("s"); click("Space, hold to switch language")
         await("Possessives must stay; received ${text()}") { text() == "today's " }
-        setField("inter"); type("teh"); click("Space, hold to switch language")
-        await { text() == "interteh " }
+        setField("@inter"); type("teh"); click("Space, hold to switch language")
+        await("Received ${text()}") { text() == "@interteh " }
         setField(""); type("teh"); symbol("2")
         await { text() == "teh2" }
         setField(""); type("teh"); click("Space, hold to switch language")
@@ -713,5 +713,38 @@ class KeyboardFeatureTest {
         await { text().isEmpty() }
         click("Clipboard"); click("Paste clip: hello")
         await { text() == "hello" }
+    }
+    @Test fun continuingAFinishedWordCorrectsTheWholeWord() {
+        type("keyboar"); await(timeoutMillis = 30000) { node("Insert suggestion keyboard") != null } // Word lists are loaded.
+        setField("my keybo"); type("arf"); click("Space, hold to switch language")
+        await("Received ${text()}") { text() == "my keyboard " }
+        click("Delete, hold to repeat"); await { text() == "my keyboarf" }
+    }
+    @Test fun correctionSurvivesEditorsThatEndCompositionOrRestartAfterEveryChange() {
+        type("keyboar"); await(timeoutMillis = 30000) { node("Insert suggestion keyboard") != null } // Word lists are loaded.
+        val manager = activity.getSystemService(InputMethodManager::class.java)
+        for (restart in listOf(false, true)) {
+            setField("")
+            val watcher = object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable) {
+                    field.post {
+                        if (restart) manager.restartInput(field)
+                        else {
+                            android.view.inputmethod.BaseInputConnection.removeComposingSpans(s)
+                            manager.updateSelection(field, field.selectionStart, field.selectionEnd, -1, -1)
+                        }
+                    }
+                }
+            }
+            instrumentation.runOnMainSync { field.addTextChangedListener(watcher) }
+            try {
+                "wrold".forEach { type(it.toString()); automation.waitForIdle(300, 3000) }; automation.waitForIdle(300, 3000); click("Space, hold to switch language")
+                await("restart=$restart received ${text()}") { text() == "world " }
+                "keyboarf".forEach { type(it.toString()); automation.waitForIdle(300, 3000) }; click("Space, hold to switch language")
+                await("restart=$restart received ${text()}") { text() == "world keyboard " }
+            } finally { instrumentation.runOnMainSync { field.removeTextChangedListener(watcher) } }
+        }
     }
 }

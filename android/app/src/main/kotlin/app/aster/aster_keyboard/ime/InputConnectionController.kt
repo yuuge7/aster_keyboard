@@ -1,6 +1,8 @@
 package app.aster.aster_keyboard.ime
 
 import android.icu.text.BreakIterator
+import android.os.SystemClock
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -18,6 +20,7 @@ class InputConnectionController(private val connection: () -> InputConnection?) 
     override fun compose(text: String) { connection()?.let { selection.compose(text.length); if (!it.setComposingText(text, 1)) selection.reset() } }
     override fun finish() { connection()?.let { selection.finishComposition(); it.finishComposingText() } }
     override fun before(length: Int): String = connection()?.getTextBeforeCursor(length, 0)?.toString().orEmpty()
+    override fun after(length: Int): String = connection()?.getTextAfterCursor(length, 0)?.toString().orEmpty()
     override fun replaceBefore(length: Int, text: String) {
         connection()?.let { ic ->
             ic.beginBatchEdit()
@@ -138,10 +141,16 @@ class InputConnectionController(private val connection: () -> InputConnection?) 
     fun selectAll() { selection.keyEvent(); connection()?.performContextMenuAction(android.R.id.selectAll) }
     fun contextAction(action: Int) { selection.keyEvent(); connection()?.performContextMenuAction(action) }
     fun caps(flags: Int): Boolean = flags != 0 && (connection()?.getCursorCapsMode(flags) ?: 0) != 0
+    /**
+     * Like InputMethodService.sendDownUpKeyEvents: marked as soft-keyboard keys so
+     * arrows, Home, End and Enter do not take the app out of touch mode.
+     */
     private fun key(code: Int, meta: Int = 0) {
         val ic = connection() ?: return
         selection.keyEvent()
-        ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, 0, meta))
-        ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_UP, code, 0, meta))
+        val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+        val down = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(down, down, KeyEvent.ACTION_DOWN, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags))
+        ic.sendKeyEvent(KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags))
     }
 }

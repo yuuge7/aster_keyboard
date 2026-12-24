@@ -58,8 +58,8 @@ class WordLexiconTest {
         val lexicon = WordLexicon(listOf("candle" to 10000, "handle" to 10000, "cinder" to 100000), "en")
         assertEquals("candle", lexicon.suggestions("cindle").first())
         val ambiguous = WordLexicon(listOf("candle" to 10000, "handle" to 10000), "en")
-        assertNull(ambiguous.correction("xandle"))
-        assertEquals(setOf("candle", "handle"), ambiguous.suggestions("xandle").toSet())
+        assertNull(ambiguous.correction("mandle"))
+        assertEquals(setOf("candle", "handle"), ambiguous.suggestions("mandle").toSet())
         assertNull(WordLexicon(listOf("keyboard" to 1000), "en").correction("kryboafd"))
     }
     @Test fun englishPersonalWordsIncludeOneEditMatchesAndKeepCase() {

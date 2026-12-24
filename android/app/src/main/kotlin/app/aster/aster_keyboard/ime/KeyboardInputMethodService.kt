@@ -94,6 +94,8 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
                 }
                 main.post { if (active) updateSuggestions() }
             }
+            // Known words and common fixes already work; ready the wider search next.
+            needed.forEach(dictionaries::prepare)
         }
     }
     override fun onCreateInputView(): View = AsterKeyboardView(this, this).also {
@@ -120,12 +122,17 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         }
     }
     override fun onStartInput(info: EditorInfo, restarting: Boolean) {
-        cancelPendingInput()
+        val nextProfile = EditorProfile.from(info)
+        // Some apps restart input in the same field after every change. The word and
+        // held keys still belong there if neither the field's privacy nor the cursor changed.
+        val sameWord = restarting && profile.assistedTyping && nextProfile.assistedTyping && session.word.isNotEmpty() &&
+            info.initialSelStart == info.initialSelEnd && editor.selection.position() == info.initialSelStart to info.initialSelEnd
         // The old connection must not be queried after Android switches editors.
-        session.reset(finish = false); generation++; suggestionTask?.cancel(true)
+        if (sameWord) session.detach(finish = false) else { cancelPendingInput(); session.reset(finish = false) }
+        generation++; suggestionTask?.cancel(true)
         super.onStartInput(info, restarting)
         editor.selection.reset(info.initialSelStart, info.initialSelEnd)
-        active = true; readSettings(); profile = EditorProfile.from(info)
+        active = true; readSettings(); profile = nextProfile
         shift.reset(); updateCapitalization(); configure()
     }
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -151,6 +158,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         val expected = editor.selection.position()
         val composingEnd = editor.selection.composingEnd
         val ownUpdate = editor.selection.update(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (editor.selection.takeCompositionLost()) session.detach()
         if (!ownUpdate && session.word.isNotEmpty() && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
             // Keys pressed before the cursor moved still belong after their own word.
             if (inputQueue.paused) editor.deliverAt(if (candidatesEnd >= 0) candidatesEnd else composingEnd,
@@ -180,9 +188,9 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     }
     private fun protectedFromCorrection(word: String, preferences: KeyboardSettings, protected: Set<String>): Boolean =
         listOf(word, WordLexicon.withoutQuoteEnding(word)).distinct().any { form ->
-            WordLexicon.normalize(form) in protected ||
+            WordLexicon.normalize(form) in protected || form.length > 1 &&
                 preferences.language != "ro" && preferences.enabledLanguages.filter { it != preferences.language }.any { dictionaries[it]?.isCommon(form) == true }
-        } || multilingual.protectsEnglish(word, preferences.language, preferences.restoreDiacritics)
+        }
     private fun correction(word: String): String? {
         if (!profile.assistedTyping || !settings.autoCorrect || !session.correctionAllowed) return null
         if (protectedFromCorrection(word, settings, protectedWords)) return null
@@ -199,7 +207,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         val immediate = correction(word)
         if (!session.correctionAllowed || !profile.assistedTyping || !settings.autoCorrect || dictionary == null ||
             immediate != null || correctionResult?.first == word ||
-            protectedFromCorrection(word, settings, protectedWords) || dictionary.contains(word)) {
+            protectedFromCorrection(word, settings, protectedWords) || multilingual.trusted(word, settings.language)) {
             action(immediate); return
         }
         // Hold only editor dispatch, never the UI thread. Subsequent taps stay
@@ -213,7 +221,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         }
     }
     override fun onText(text: String) = inputQueue.submit {
-        val value = if (shift.uppercase && text.length == 1 && text[0].isLetter()) text.uppercase() else text
+        val value = if (shift.uppercase && text.length == 1 && text[0].isLetter()) ShiftState.upper(text) else text
         if (profile.assistedTyping && !session.continuesWord(value) && TypingSession.correctsAt(value)) atWordBoundary { typeText(value, it) }
         else typeText(value, null)
     }
@@ -232,7 +240,7 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     override fun onSuggestion(word: String) {
         val token = generation
         inputQueue.submit {
-            if (!profile.assistedTyping || session.word.isEmpty() || generation != token) return@submit
+            if (!profile.assistedTyping || !session.suggestionsAllowed || generation != token) return@submit
             editor.batch { session.accept(word) }; updateCapitalization(); updateSuggestions()
         }
     }
@@ -296,7 +304,12 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
     override fun onCommand(command: String, longPress: Boolean) = inputQueue.submit {
         when (command) {
             "shift" -> { if (longPress) shift.lock() else shift.tap(SystemClock.uptimeMillis()); keyboard?.updateShift(shift.mode) }
-            "delete" -> { if (!profile.assistedTyping || !session.backspace()) editor.delete(profile.unreadable); updateSuggestions(); updateCapitalization() }
+            "delete" -> {
+                var handled = false
+                if (profile.assistedTyping) editor.batch { handled = session.backspace() }
+                if (!handled) editor.delete(profile.unreadable)
+                updateSuggestions(); updateCapitalization()
+            }
             "enter" -> atWordBoundary { corrected ->
                 editor.batch { session.finishWord { corrected }; session.reset(); editor.enter(profile) }
                 updateSuggestions(); updateCapitalization()
@@ -344,7 +357,8 @@ class KeyboardInputMethodService : InputMethodService(), AsterKeyboardView.Liste
         val token = ++generation; suggestionTask?.cancel(true)
         val word = session.word
         correctionResult = null
-        if (!active || !profile.assistedTyping || word.isEmpty() || !settings.suggestions && !settings.autoCorrect) {
+        // A fragment's suggestions would replace only the end of its word.
+        if (!active || !profile.assistedTyping || !session.suggestionsAllowed || !settings.suggestions && !settings.autoCorrect) {
             keyboard?.showSuggestions(emptyList()); return
         }
         val preferences = settings; val custom = personalWords; val protected = protectedWords

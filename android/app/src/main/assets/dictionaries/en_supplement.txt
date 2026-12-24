@@ -51,3 +51,8 @@ you'd 25000
 you'll 25000
 you're 25000
 you've 25000
+would've 25000
+could've 25000
+should've 25000
+might've 25000
+must've 25000

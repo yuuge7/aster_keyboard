@@ -8,6 +8,9 @@ class SelectionTracker {
     private val acknowledged = ArrayDeque<Position>()
     /** Last offsets reported by the editor; used when a raw key makes [cursor] unknown. */
     private var reported = Position(-1, -1)
+    /** True once after the editor reported our cursor position without its composing text. */
+    private var compositionLost = false
+    fun takeCompositionLost() = compositionLost.also { compositionLost = false }
     val composingEnd get() = cursor.composingEnd
     fun reset(start: Int = -1, end: Int = -1) {
         cursor = Position(start, end); reported = cursor; pending.clear(); acknowledged.clear()
@@ -48,6 +51,7 @@ class SelectionTracker {
     fun update(start: Int, end: Int, candidatesStart: Int, candidatesEnd: Int): Boolean {
         val position = Position(start, end, candidatesStart, candidatesEnd)
         reported = position
+        compositionLost = false
         val index = pending.indexOfLast { it == position }
         if (index >= 0) {
             repeat(index + 1) { acknowledged.addLast(pending.removeFirst()) }
@@ -55,6 +59,14 @@ class SelectionTracker {
             return true
         }
         if (position == cursor || pending.isNotEmpty() && position in acknowledged) return true
+        if (candidatesStart < 0 && cursor.composingStart >= 0 && start == end) {
+            val typed = pending.indexOfLast { it.start == start && it.end == end && it.composingStart >= 0 }
+            if (typed >= 0 || cursor.start == start && cursor.end == end) {
+                repeat(typed + 1) { pending.removeFirst() }
+                compositionLost = true
+                return true
+            }
+        }
         reset(start, end); cursor = position
         return false
     }

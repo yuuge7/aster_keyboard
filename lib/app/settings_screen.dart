@@ -266,8 +266,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       toggle(
         'numberRow',
-        'Always show number row',
-        'Keep 1–0 above the letters.',
+        'Show number row',
+        'Keep 1–0 above the letters. On a phone in landscape, hold the top letter row for numbers instead.',
       ),
       toggle(
         'secondarySymbols',

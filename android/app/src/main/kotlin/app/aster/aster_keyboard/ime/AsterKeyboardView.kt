@@ -84,6 +84,7 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
     val darkNavigationIcons get() = !dark && photo == null
     private var ink = 0; private var surface = 0; private var modifier = 0; private var accent = 0; private var keyColor = 0
     private val landscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    private val screenHeight get() = resources.configuration.screenHeightDp
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     init {
         isMotionEventSplittingEnabled = true
@@ -165,7 +166,7 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         if (drawnShift == mode) return
         drawnShift = mode
         letters.forEach { (view, value) ->
-            view.text = if (mode == ShiftMode.OFF) value else value.uppercase()
+            view.text = if (mode == ShiftMode.OFF) value else ShiftState.upper(value)
             (view as? KeyLabelView)?.uppercaseHint = mode != ShiftMode.OFF
         }
         shiftKey?.apply {
@@ -215,9 +216,8 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         searchLabel = null; searchResults = null; searchScroller = null
         val topBar = if (settings.showToolbar && emojiSearch == null) FrameLayout(context).also { strip ->
             toolbarRow = toolbar().also { strip.addView(it, FrameLayout.LayoutParams(-1, -1)) }
-            // Landscape leaves little height for the editor. Match the 40dp landscape
-            // key rows; portrait keeps 48dp touch targets.
-            addView(strip, LayoutParams(-1, dp(if (landscape) 40 else 48)))
+            // Landscape leaves little height for the editor; portrait keeps 48dp touch targets.
+            addView(strip, LayoutParams(-1, dp(if (landscape) LandscapeLayout.TOOLBAR else 48)))
         } else null
         if (emojiSearch != null) {
             emojiSearchPanel()
@@ -303,7 +303,7 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         toolbarRow?.visibility = if (visibility == GONE) VISIBLE else GONE
     }
     private fun alphabet() {
-        if (settings.numberRow && emojiSearch == null) row("1234567890".map { Key(it.toString()) }, compact = true)
+        if (settings.numberRow && emojiSearch == null && (!landscape || LandscapeLayout.showsNumberRow(screenHeight))) row("1234567890".map { Key(it.toString()) }, compact = true)
         row("qwertyuiop".mapIndexed { index, c -> Key(c.toString(), alternates = listOf(if (index == 9) "0" else "${index + 1}") + accents(c)) })
         row("asdfghjkl".map { Key(it.toString(), alternates = accents(it)) }, inset = 12)
         row(listOf(Key("⇧", command = "shift", weight = 1.35f)) + "zxcvbnm".map { Key(it.toString(), alternates = accents(it)) } + Key("⌫", command = "delete", weight = 1.35f))
@@ -523,19 +523,21 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
         }
         addView(ScrollView(context).apply {
             addView(content); isFillViewport = true; contentDescription = "Keyboard tools list"
-        }, LayoutParams(-1, dp(if (landscape) 150 else 240)))
+        }, LayoutParams(-1, dp(if (landscape) 120 else 240)))
         panelFooter()
     }
     private fun row(keys: List<Key>, inset: Int = 0, compact: Boolean = false) {
         val line = LinearLayout(context).apply { setPadding(dp(inset), 0, dp(inset), 0); gravity = Gravity.CENTER; isBaselineAligned = false }
-        val height = if (compact) if (landscape) 34 else 40 else if (landscape) 40 else settings.keyHeight
+        val height = if (compact) if (landscape) LandscapeLayout.NUMBER_ROW else 40
+            else if (landscape) LandscapeLayout.keyHeight(screenHeight) else settings.keyHeight
+        val margin = dp(if (landscape) LandscapeLayout.KEY_MARGIN else 3)
         keys.forEach { key ->
             val view = makeKey(key)
             val target = KeyTouchTarget(context, view)
             target.addView(view, FrameLayout.LayoutParams(-1, -1).apply {
-                setMargins(dp(settings.keySpacing), dp(3), dp(settings.keySpacing), dp(3))
+                setMargins(dp(settings.keySpacing), margin, dp(settings.keySpacing), margin)
             })
-            line.addView(target, LayoutParams(0, dp(height) + dp(3) * 2, key.weight))
+            line.addView(target, LayoutParams(0, dp(height) + margin * 2, key.weight))
         }
         addView(line, LayoutParams(-1, -2))
     }
@@ -557,13 +559,14 @@ class AsterKeyboardView(context: Context, private val listener: Listener) : Line
     }
     private fun feedback(view: View) {
         if (settings.haptics) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        if (settings.sound) context.getSystemService(AudioManager::class.java).playSoundEffect(AudioManager.FX_KEY_CLICK)
+        // The volume overload plays even when Android's touch sounds are off; Aster's own setting chose sound.
+        if (settings.sound) context.getSystemService(AudioManager::class.java).playSoundEffect(AudioManager.FX_KEY_CLICK, -1f)
     }
     private fun showAlternates(anchor: View, values: List<String>, emoji: Boolean = false) {
         popup?.dismiss()
         val line = LinearLayout(context).apply { setPadding(dp(4), dp(4), dp(4), dp(4)); setBackgroundColor(modifier) }
         values.forEach { value -> line.addView(TextView(context).apply {
-            text = if (!emoji && displayedShift != ShiftMode.OFF) value.uppercase() else value
+            text = if (!emoji && displayedShift != ShiftMode.OFF) ShiftState.upper(value) else value
             gravity = Gravity.CENTER; textSize = if (emoji) 25f else 22f; setTextColor(ink)
             contentDescription = if (emoji) EmojiCatalog.description(value) else value
             setOnClickListener { feedback(this); if (emoji) listener.onEmoji(value) else sendText(value); popup?.dismiss() }

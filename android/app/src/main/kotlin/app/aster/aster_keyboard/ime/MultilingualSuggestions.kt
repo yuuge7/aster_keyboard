@@ -7,9 +7,11 @@ class MultilingualSuggestions(private val dictionary: (String) -> WordLexicon?) 
     /** Constant-time common fixes are safe on the key-event path, even at cold start. */
     fun immediateCorrection(input: String, language: String, restoreDiacritics: Boolean = true): String? {
         val primary = dictionary(language)
+        // Only the English layout: "i" is an ordinary Romanian word.
+        if (input == "i") return if (language == "en") "I" else null
         val common = if (primary == null) WordLexicon.commonCorrection(language, input, restoreDiacritics)
             else primary.immediateCorrection(input, restoreDiacritics)
-        if (language != "ro" || common != null || primary?.contains(input) == true) return common
+        if (language != "ro" || common != null || primary?.claims(input) == true) return common
         val english = dictionary("en")
         return if (english == null) WordLexicon.commonCorrection("en", input)
             else english.immediateCorrection(input)
@@ -17,7 +19,8 @@ class MultilingualSuggestions(private val dictionary: (String) -> WordLexicon?) 
 
     /** Worker-only: known spellings survive; equally close cross-language fixes stay suggestions. */
     fun correction(input: String, language: String, restoreDiacritics: Boolean = true): String? {
-        if (protectsEnglish(input, language, restoreDiacritics)) return null
+        if (protectsEnglish(input, language, restoreDiacritics) &&
+            (dictionary("ro")?.contains(input) == true || dictionary("en")?.listedMisspelling(input) == null)) return null
         immediateCorrection(input, language, restoreDiacritics)?.let { return it }
         // Choose the language from the word itself, not its possessive or quote.
         val base = WordLexicon.withoutQuoteEnding(input)
@@ -68,9 +71,14 @@ class MultilingualSuggestions(private val dictionary: (String) -> WordLexicon?) 
         language == "ro" && dictionary("en")?.contains(input) == true &&
             // Frequency lists include some misspellings. A curated English fix
             // may replace those only when the input is not a Romanian word.
-            !(dictionary("ro")?.contains(input) != true && dictionary("en")?.immediateCorrection(input) != null) &&
+            !(dictionary("ro")?.claims(input) != true && dictionary("en")?.immediateCorrection(input) != null) &&
             !(restoreDiacritics && (dictionary("ro")?.hasDiacriticAlternative(input) == true ||
                 WordLexicon.commonDiacriticAlternative(input)))
+
+    /** Constant-time check for ordinary words, which need no worker search before a space. */
+    fun trusted(input: String, language: String): Boolean =
+        dictionary(language)?.isTrusted(input) == true ||
+            protectsEnglish(input, language) && dictionary("en")?.isTrusted(input) == true
 
     companion object {
         fun languages(active: String): List<String> = if (active == "ro") listOf("ro", "en") else listOf(active)

@@ -5,11 +5,12 @@ import org.junit.Test
 
 class TypingSessionTest {
     private class Editor : TextEditor {
-        var text = ""; private var start = -1
+        var text = ""; var following = ""; private var start = -1
         override fun compose(text: String) { if (start < 0) start = this.text.length; this.text = this.text.take(start) + text }
         override fun commit(text: String) { if (start >= 0) this.text = this.text.take(start); this.text += text; start = -1 }
         override fun finish() { start = -1 }
         override fun before(length: Int) = text.takeLast(length)
+        override fun after(length: Int) = following.take(length)
         override fun replaceBefore(length: Int, text: String) { finish(); this.text = this.text.dropLast(length) + text }
     }
     private fun type(session: TypingSession, text: String, punctuation: Boolean = true, doubleSpace: Boolean = true, correction: (String) -> String? = { null }) {
@@ -153,11 +154,28 @@ class TypingSessionTest {
         }
     }
     @Test fun editingAFragmentDoesNotEnableCorrection() {
-        val editor = Editor().apply { text = "inter" }; val session = TypingSession(editor)
+        val editor = Editor().apply { text = "20" }; val session = TypingSession(editor)
         type(session, "tehx"); assertTrue(session.backspace())
         assertFalse(session.correctionAllowed)
         type(session, " ", correction = { "the" })
-        assertEquals("interteh ", editor.text)
+        assertEquals("20teh ", editor.text)
+    }
+    @Test fun suggestionsNeverReplaceOnlyTheEndOfAnExistingWord() {
+        for (before in listOf("20", "www.hell", "@hell")) {
+            val editor = Editor().apply { text = before }; val session = TypingSession(editor)
+            type(session, "o")
+            assertFalse(before, session.suggestionsAllowed)
+        }
+        for (before in listOf("", "hello ", "@", "#", "snake_", "x/", "(")) {
+            val editor = Editor().apply { text = before }; val session = TypingSession(editor)
+            type(session, "jo")
+            assertTrue(before, session.suggestionsAllowed)
+        }
+        val editor = Editor(); val session = TypingSession(editor)
+        type(session, "a".repeat(41))
+        assertFalse("Past the composition limit only a fragment is composing", session.suggestionsAllowed)
+        type(session, " hi")
+        assertTrue("The next whole word is suggested again", session.suggestionsAllowed)
     }
     @Test fun wordsLongerThanTheCompositionLimitStayFragments() {
         val editor = Editor(); val session = TypingSession(editor); val word = "a".repeat(40) + "teh"
@@ -177,5 +195,51 @@ class TypingSessionTest {
             val editor = Editor(); type(TypingSession(editor), input)
             assertEquals(expected, editor.text)
         }
+    }
+    @Test fun continuingAWholeWordCorrectsTheWholeWord() {
+        val correct = { word: String -> if (word == "keyboarf") "keyboard" else null }
+        for (before in listOf("", "my ", "(", "\"", "❤️ ")) {
+            val editor = Editor().apply { text = "${before}keybo" }; val session = TypingSession(editor)
+            type(session, "arf ", correction = correct)
+            assertEquals("${before}keyboard ", editor.text)
+            assertTrue(session.backspace()); assertEquals("${before}keyboarf", editor.text)
+        }
+    }
+    @Test fun addressesTagsAndWordMiddlesAreNotResumed() {
+        for (before in listOf("www.te", "@te", "#te", "a_te", "x/te", "20te", "well-te")) {
+            val editor = Editor().apply { text = before }; val session = TypingSession(editor)
+            type(session, "h ", correction = { "wrong" })
+            assertEquals("${before}h ", editor.text)
+        }
+        val editor = Editor().apply { text = "te"; following = "llo" }; val session = TypingSession(editor)
+        type(session, "h")
+        assertFalse(session.correctionAllowed)
+    }
+    @Test fun emojiDirectlyBeforeAWordDoesNotStopCorrection() {
+        val editor = Editor().apply { text = "❤️" }; val session = TypingSession(editor)
+        type(session, "teh ", correction = { if (it == "teh") "the" else null })
+        assertEquals("❤️the ", editor.text)
+    }
+    @Test fun editorsThatEndTheCompositionAfterEveryKeyStillGetCorrections() {
+        val editor = Editor().apply { text = "see " }; val session = TypingSession(editor)
+        val correct = { word: String -> if (word == "teh") "the" else null }
+        "teh".forEach { type(session, it.toString()); session.detach() }
+        assertEquals("see teh", editor.text); assertEquals("teh", session.word)
+        type(session, " ", correction = correct)
+        assertEquals("see the ", editor.text)
+        assertTrue(session.backspace()); assertEquals("see teh", editor.text)
+        session.detach(); type(session, " ", correction = correct)
+        assertEquals("Undo still holds after the editor detaches the word", "see teh ", editor.text)
+    }
+    @Test fun aDetachedWordIsForgottenWhenTheTextChanged() {
+        val editor = Editor(); val session = TypingSession(editor)
+        type(session, "teh"); session.detach(); editor.text = "sent"
+        type(session, " ", correction = { "the" })
+        assertEquals("sent ", editor.text)
+        type(session, "teh"); session.detach(); editor.text = ""
+        session.accept("the")
+        assertEquals("", editor.text)
+        type(session, "ok"); session.detach()
+        assertTrue(session.backspace()); assertEquals("o", editor.text)
     }
 }

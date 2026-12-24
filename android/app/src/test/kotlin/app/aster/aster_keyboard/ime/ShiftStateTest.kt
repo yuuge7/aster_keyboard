@@ -18,6 +18,22 @@ class ShiftStateTest {
         state.tap(1300)
         assertEquals(ShiftMode.OFF, state.mode)
     }
+    @Test fun quickShiftTapsAroundALetterAreSeparateOneShots() {
+        val state = ShiftState()
+        state.tap(1000); state.consume(); state.tap(1150)
+        assertEquals(ShiftMode.ONCE, state.mode)
+        state.consume(); assertEquals(ShiftMode.OFF, state.mode)
+    }
+    @Test fun shiftedLettersIgnoreTheDeviceLocaleAndStayOneCharacter() {
+        val locale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+            assertEquals("I", ShiftState.upper("i"))
+            assertEquals("Ș", ShiftState.upper("ș"))
+            assertEquals("Ă", ShiftState.upper("ă"))
+            assertEquals("ß", ShiftState.upper("ß"))
+        } finally { java.util.Locale.setDefault(locale) }
+    }
     @Test fun aSlowSecondTapDisablesShift() {
         val state = ShiftState()
         state.tap(1000); state.tap(1600)

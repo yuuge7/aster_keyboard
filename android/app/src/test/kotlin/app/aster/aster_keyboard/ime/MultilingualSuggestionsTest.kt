@@ -116,4 +116,38 @@ class MultilingualSuggestionsTest {
         }
         assertEquals("world's", suggestions.correction("wrold's", "en"))
     }
+    private val bundled by lazy {
+        mapOf("ro" to listOf("ro"), "en" to listOf("en", "en_supplement")).mapValues { (language, files) ->
+            WordLexicon.read(files.map { File("src/main/assets/dictionaries/$it.txt").bufferedReader() }, language)
+        }
+    }
+    @Test fun bundledListsCorrectCommonMisspellingsTheyContain() {
+        val suggestions = MultilingualSuggestions { bundled[it] }
+        val cases = listOf("waht" to "what", "konw" to "know", "yoru" to "your", "untill" to "until", "goverment" to "government",
+            "happend" to "happened", "becuase" to "because", "thier" to "their", "somthing" to "something", "wnat" to "want",
+            "dont" to "don't", "didnt" to "didn't", "thats" to "that's", "im" to "I'm", "wouldve" to "would've", "hte" to "the")
+        for (language in listOf("en", "ro")) for ((typed, expected) in cases) {
+            assertEquals("$typed in $language", expected, suggestions.correction(typed, language))
+            assertFalse("$typed must reach the worker or a common fix", suggestions.trusted(typed, language) &&
+                suggestions.immediateCorrection(typed, language) == null)
+        }
+        assertEquals("I", suggestions.correction("i", "en")); assertNull(suggestions.correction("i", "ro"))
+        assertEquals("și", suggestions.correction("si", "ro")); assertEquals("pentru", suggestions.correction("pentur", "ro"))
+        assertNull("Romanian cânt is as likely as can't", suggestions.correction("cant", "ro"))
+    }
+    @Test fun bundledListsKeepRealWords() {
+        val suggestions = MultilingualSuggestions { bundled[it] }
+        for (word in listOf("odor", "looting", "petting", "combing", "ducking", "smother", "veer", "latter", "lien", "clod", "clam", "sued",
+            "fro", "form", "from", "its", "were", "well", "shell", "commandeer", "disclaimer", "glisten", "excerpt", "keyboard", "wording")) {
+            assertNull(word, suggestions.correction(word, "en"))
+            assertNull("$word in Romanian mode", suggestions.correction(word, "ro"))
+        }
+        for (word in listOf("casa", "fata", "este", "corporatistă", "acum", "mare", "linie")) assertNull(word, suggestions.correction(word, "ro"))
+    }
+    @Test fun aNeighbouringKeyBeatsADistantLetter() {
+        val lexicon = WordLexicon(listOf("house" to 10000, "mouse" to 10000), "en")
+        assertEquals("house", lexicon.correction("gouse"))
+        assertTrue(TypingCost.of("gouse", "house") < TypingCost.of("gouse", "mouse"))
+        assertTrue(TypingCost.of("teh", "the") < TypingCost.of("teh", "ten"))
+    }
 }

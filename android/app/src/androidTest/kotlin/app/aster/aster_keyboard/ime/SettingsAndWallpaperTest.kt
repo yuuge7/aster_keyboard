@@ -42,6 +42,26 @@ class SettingsAndWallpaperTest {
             assertTrue(height("ro", true) > englishHeight)
         }
     }
+    @Test fun landscapeLeavesAboutHalfOfAPhoneScreenForTheApp() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val landscape = context.createConfigurationContext(android.content.res.Configuration(context.resources.configuration).apply {
+                orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                screenWidthDp = 921; screenHeightDp = 411
+            })
+            val keyboard = AsterKeyboardView(landscape, object : AsterKeyboardView.Listener {
+                override fun onText(text: String) = Unit
+                override fun onCommand(command: String, longPress: Boolean) = Unit
+                override fun onSuggestion(word: String) = Unit
+                override fun onEmoji(emoji: String) = Unit
+            })
+            keyboard.configure(EditorProfile(), ShiftMode.OFF, KeyboardSettings(numberRow = true, keyHeight = 66), null, emptyList())
+            val density = landscape.resources.displayMetrics.density
+            keyboard.measure(android.view.View.MeasureSpec.makeMeasureSpec((921 * density).toInt(), android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED))
+            val height = keyboard.measuredHeight / density
+            assertTrue("Landscape keyboard is $height dp", height <= 411 * .53f)
+        }
+    }
     @Test fun wallpaperImportResizesRotatesAndStripsMetadata() {
         val output = File(context.filesDir, "keyboard-wallpaper.jpg")
         val backup = output.takeIf { it.exists() }?.readBytes()

@@ -75,7 +75,7 @@ class KeyLabelView @JvmOverloads constructor(context: Context, private val secon
                 resources.displayMetrics), height * .22f)
             textAlign = Paint.Align.RIGHT
         }
-        canvas.drawText(if (uppercaseHint) label.uppercase() else label,
+        canvas.drawText(if (uppercaseHint) ShiftState.upper(label) else label,
             width - 4 * density, 2 * density - hintPaint.fontMetrics.ascent, hintPaint)
     }
 }
